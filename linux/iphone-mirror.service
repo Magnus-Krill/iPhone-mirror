@@ -1,0 +1,12 @@
+[Unit]
+Description=iPhone Mirror (AirPlay receiver and Bluetooth mouse/keyboard)
+PartOf=graphical-session.target
+After=graphical-session.target bluetooth.target
+
+[Service]
+ExecStart=%h/.cargo/bin/iphone-mirror
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

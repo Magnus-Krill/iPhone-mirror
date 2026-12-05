@@ -1,7 +1,7 @@
 //! HID report map and report encoding for the emulated keyboard + mice + consumer keys.
 //!
-//! iOS caches the report map per bonded device: after changing it, forget the PC on the
-//! device and pair again.
+//! iOS caches the report map per bonded device but reads it again when the GATT services are
+//! registered anew while it is connected (see `bt::Gatt`), so changing it needs no re-pairing.
 
 pub const KEYBOARD: u8 = 1;
 pub const MOUSE: u8 = 2;
@@ -22,7 +22,8 @@ pub const REPORT_MAP: &[u8] = &[
     0x75, 0x08, 0x95, 0x06, 0x15, 0x00, 0x25, 0xE7,
     0x05, 0x07, 0x19, 0x00, 0x29, 0xE7, 0x81, 0x00,
     0xC0,
-    // Relative mouse, report 2: 5 buttons, X/Y i16, wheel i8, AC Pan i8
+    // Relative mouse, report 2: 5 buttons, X/Y i16, wheel i8, AC Pan i8. Unused: iOS ignores its
+    // buttons, and its wheel scrolls only in apps that read it (TikTok yes, Settings no).
     0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, MOUSE, 0x09, 0x01, 0xA1, 0x00,
     0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01,
     0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x75, 0x03, 0x95, 0x01, 0x81, 0x01,
@@ -97,22 +98,6 @@ impl Keyboard {
     }
 }
 
-pub fn mouse(buttons: u8, dx: i32, dy: i32, wheel: i32, pan: i32) -> [u8; 7] {
-    let x = dx.clamp(-32767, 32767) as i16;
-    let y = dy.clamp(-32767, 32767) as i16;
-    let [x0, x1] = x.to_le_bytes();
-    let [y0, y1] = y.to_le_bytes();
-    [
-        buttons & 0x1F,
-        x0,
-        x1,
-        y0,
-        y1,
-        wheel.clamp(-127, 127) as i8 as u8,
-        pan.clamp(-127, 127) as i8 as u8,
-    ]
-}
-
 /// Absolute report from normalized coordinates (0.0..=1.0 across the device screen).
 pub fn abs_mouse(buttons: u8, x: f64, y: f64) -> [u8; 5] {
     let scale = |v: f64| (v.clamp(0.0, 1.0) * f64::from(ABS_MAX)).round() as u16;
@@ -165,18 +150,6 @@ mod tests {
         k.release(0x04);
         k.release(0xE1);
         assert_eq!(k.report(), [0, 0, 5, 6, 7, 8, 9, 0]);
-    }
-
-    #[test]
-    fn mouse_encoding_clamps() {
-        assert_eq!(
-            mouse(1, -1, 300, 1, -1),
-            [1, 0xFF, 0xFF, 0x2C, 0x01, 1, 0xFF]
-        );
-        assert_eq!(
-            mouse(0, -100_000, 100_000, 500, 0)[1..6],
-            [0x01, 0x80, 0xFF, 0x7F, 0x7F]
-        );
     }
 
     #[test]

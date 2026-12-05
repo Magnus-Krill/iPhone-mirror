@@ -16,7 +16,7 @@ tracker, and upstream's Python receiver.
 |---|---|---|
 | Pairing | iOS 26.x and 27.0 still accept legacy pairing (features bit 27): `pair-setup` returns the receiver's Ed25519 key, `pair-verify` is X25519 + Ed25519 with AES-128-CTR. UxPlay still runs with `FEATURES_1 = 0x5A7FFEE6`. HomeKit/SRP pairing is only used when a PIN or password is set. | Legacy pairing only, as upstream. |
 | FairPlay | iOS screen mirroring still uses FairPlay v3 (`fp-setup` byte 4 = `0x03`, modes 0 to 3). UxPlay added FairPlay v2 in 2026-11 (`req[4] == 0x02`), but only macOS Music uses it. | Vendor UxPlay's `lib/playfair` C code unchanged and call `playfair_decrypt` over FFI. v2 is not implemented; the receiver answers it with 501. |
-| Video codec | Clients send H.264 unless the receiver sets features bit 42 (`SupportsScreenMultiCodec`). Then newer clients may send H.265: the type-1 codec packet carries `hvc1` at offset 4 and VPS/SPS/PPS records at offset `0x75`. Some iOS 27 clients send an empty type-1 packet when bit 42 is off (UxPlay #535). | Advertise bit 42 and decode both H.264 and H.265 (`vah264dec`/`vah265dec`, software fallback through `decodebin`). Bit 42 can be turned off in the config if a device misbehaves. |
+| Video codec | Clients send H.264 unless the receiver sets features bit 42 (`SupportsScreenMultiCodec`). Then newer clients may send H.265: the type-1 codec packet carries `hvc1` at offset 4 and VPS/SPS/PPS records at offset `0x75`. Some iOS 27 clients send an empty type-1 packet when bit 42 is off (UxPlay #535). | Advertise bit 42 and decode both H.264 and H.265 with `avdec_h264`/`avdec_h265`. VA-API (`vah264dec`) holds each frame until the next arrives (34.6 ms on a 30 fps test stream, seconds on a still iOS screen, which only sends frames on change), so it is not used. Bit 42 can be turned off in the config if a device misbehaves. |
 | Audio | Mirroring audio is still AAC-ELD (`ct=8`, 44.1 kHz, 480 samples per frame, AES-128-CBC per packet with the stream key and `eiv`). | GStreamer `avdec_aac` with codec data `f8e85000`. |
 | TEARDOWN | iOS 27 no longer sends `TEARDOWN` with stream type 110 when mirroring stops. It sends only the typeless `TEARDOWN` (UxPlay #540, fixed in 1.73.7). | A typeless `TEARDOWN` ends video, audio and the session. |
 | `/info` | iOS 27 skips the initial `GET /info` with `txtAirPlay` qualifier unless it found the receiver through the Bluetooth LE beacon. | `/info` answers all variants; nothing depends on the qualifier request. |
@@ -68,14 +68,13 @@ Quirks reported by that project, applied here:
   one.
 - A press and release in the same input cycle can get lost. Absolute clicks wait one frame
   (16 ms) between down and up.
-- AssistiveTouch does not reliably honour the wheel on the absolute collection. Scrolling
-  always uses the relative collection.
+- AssistiveTouch does not reliably honour the wheel on the absolute collection.
 
-**Decision:** one report map with both a relative mouse (report 2) and an absolute mouse
-(report 3), so no re-pairing is needed to switch modes. Capture mode uses report 2, click to
-position uses report 3. If a device ignores report 3, the app falls back to homing the
-cursor (large negative relative move into the top-left corner) and moving relatively with
-the calibrated gain from the config (`pointer_gain`).
+**Decision:** all pointer input uses the absolute mouse (report 3). Tested on iOS 27, buttons
+on the relative mouse (report 2) are ignored, and Settings ignores the wheel on both reports
+(TikTok reads it), so a wheel notch becomes a short drag that works everywhere.
+Capture mode moves a virtual cursor on the PC and sends absolute positions too. Report 2
+stays in the map unused.
 
 ## 4. Other decisions
 

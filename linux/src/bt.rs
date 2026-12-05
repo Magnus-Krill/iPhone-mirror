@@ -9,14 +9,16 @@ use bluer::adv::{Advertisement, AdvertisementHandle, Type};
 use bluer::agent::{Agent, AgentHandle, ReqError};
 use bluer::gatt::CharacteristicWriter;
 use bluer::gatt::local::{
-    Application, ApplicationHandle, Characteristic, CharacteristicControlEvent,
-    CharacteristicNotify, CharacteristicNotifyMethod, CharacteristicRead, CharacteristicWrite,
-    CharacteristicWriteMethod, Descriptor, DescriptorRead, Service, characteristic_control,
+    Application, ApplicationHandle, Characteristic, CharacteristicControl,
+    CharacteristicControlEvent, CharacteristicNotify, CharacteristicNotifyMethod,
+    CharacteristicRead, CharacteristicWrite, CharacteristicWriteMethod, Descriptor, DescriptorRead,
+    Service, characteristic_control,
 };
 use bluer::{Address, Uuid};
 use futures::StreamExt;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 const fn uuid16(v: u16) -> Uuid {
@@ -49,14 +51,19 @@ pub enum Event {
 struct State {
     writers: HashMap<(Address, u8), Arc<CharacteristicWriter>>,
     target: Option<Address>,
-    allowed: HashSet<Address>,
+    /// Bluetooth names of the devices that subscribed.
+    names: HashMap<Address, String>,
     pairing: bool,
+    /// Bumped on every GATT re-registration, so sockets closed by it trigger no new one.
+    generation: u64,
 }
 
 #[derive(Clone)]
 pub struct Hid {
+    /// Adapter alias, the name the device lists in its Bluetooth settings.
+    pub name: String,
     state: Arc<Mutex<State>>,
-    _handles: Arc<(ApplicationHandle, AgentHandle)>,
+    _agent: Arc<AgentHandle>,
 }
 
 fn read_value(value: Vec<u8>, encrypt: bool) -> CharacteristicRead {
@@ -85,12 +92,10 @@ fn ignore_writes(encrypt: bool) -> CharacteristicWrite {
 }
 
 impl Hid {
-    /// Serve the HID peripheral. `allowed` devices get input; in `pairing` mode any device
-    /// may bond and is reported through [`Event::Paired`].
-    pub async fn start(
-        allowed: Vec<Address>,
-        pairing: bool,
-    ) -> Result<(Hid, mpsc::UnboundedReceiver<Event>)> {
+    /// Serve the HID peripheral. Devices bonded in BlueZ get input; in `pairing` mode any
+    /// device may bond and is reported through [`Event::Paired`]. Bonds are matched by BlueZ,
+    /// not by stored addresses, because iOS uses rotating private addresses.
+    pub async fn start(pairing: bool) -> Result<(Hid, mpsc::UnboundedReceiver<Event>)> {
         let session = bluer::Session::new()
             .await
             .context("connecting to BlueZ over D-Bus")?;
@@ -99,25 +104,29 @@ impl Hid {
             .await
             .context("no Bluetooth adapter")?;
         adapter.set_powered(true).await?;
+        let name = adapter.alias().await?;
         if pairing {
             adapter.set_pairable(true).await?;
         }
         let state = Arc::new(Mutex::new(State {
-            allowed: allowed.into_iter().collect(),
             pairing,
             ..Default::default()
         }));
         let (tx, rx) = mpsc::unbounded_channel();
 
         let agent = {
+            // Outside pairing mode only devices that already bonded may authenticate again.
             let accept = {
-                let state = state.clone();
+                let (state, adapter) = (state.clone(), adapter.clone());
                 move |dev: Address| {
-                    let s = state.lock().unwrap();
-                    if s.pairing || s.allowed.contains(&dev) {
-                        Ok(())
-                    } else {
-                        Err(ReqError::Rejected)
+                    let pairing = state.lock().unwrap().pairing;
+                    let adapter = adapter.clone();
+                    async move {
+                        if pairing || is_bonded(&adapter, dev).await {
+                            Ok(())
+                        } else {
+                            Err(ReqError::Rejected)
+                        }
                     }
                 }
             };
@@ -126,23 +135,20 @@ impl Hid {
                 request_default: true,
                 request_confirmation: Some(Box::new(move |req| {
                     let r = a1(req.device);
-                    if r.is_ok() {
-                        tracing::info!(
-                            "pairing {}: confirm code {:06} on the device",
-                            req.device,
-                            req.passkey
-                        );
-                    }
-                    Box::pin(async move { r })
+                    Box::pin(async move {
+                        let r = r.await;
+                        if r.is_ok() {
+                            tracing::info!(
+                                "pairing {}: confirm code {:06} on the device",
+                                req.device,
+                                req.passkey
+                            );
+                        }
+                        r
+                    })
                 })),
-                request_authorization: Some(Box::new(move |req| {
-                    let r = a2(req.device);
-                    Box::pin(async move { r })
-                })),
-                authorize_service: Some(Box::new(move |req| {
-                    let r = a3(req.device);
-                    Box::pin(async move { r })
-                })),
+                request_authorization: Some(Box::new(move |req| Box::pin(a2(req.device)))),
+                authorize_service: Some(Box::new(move |req| Box::pin(a3(req.device)))),
                 ..Default::default()
             }
         };
@@ -151,6 +157,147 @@ impl Hid {
             .await
             .context("registering pairing agent")?;
 
+        let (reregister, rereg_rx) = mpsc::unbounded_channel();
+        let gatt = Gatt {
+            adapter: adapter.clone(),
+            state: state.clone(),
+            events: tx,
+            reregister,
+        };
+        let app = gatt.serve().await?;
+        tokio::spawn(gatt.reregister_on_drop(app, rereg_rx));
+
+        let adv = adapter
+            .advertise(advertisement(&name))
+            .await
+            .context("starting LE advertising")?;
+        tokio::spawn(readvertise_on_power(adapter.clone(), name.clone(), adv));
+
+        tracing::info!(
+            "HID peripheral \"{name}\" up on {} ({})",
+            adapter.name(),
+            adapter.address().await?
+        );
+        Ok((
+            Hid {
+                name,
+                state,
+                _agent: Arc::new(agent),
+            },
+            rx,
+        ))
+    }
+
+    pub fn set_target(&self, addr: Option<Address>) {
+        self.state.lock().unwrap().target = addr;
+    }
+
+    pub fn target(&self) -> Option<Address> {
+        self.state.lock().unwrap().target
+    }
+
+    /// Bluetooth name of a device that subscribed, or its address.
+    pub fn device_name(&self, a: Address) -> String {
+        let s = self.state.lock().unwrap();
+        s.names.get(&a).cloned().unwrap_or_else(|| a.to_string())
+    }
+
+    /// Devices with an open keyboard notify socket.
+    pub fn ready(&self) -> Vec<Address> {
+        let s = self.state.lock().unwrap();
+        let mut v: Vec<_> = s
+            .writers
+            .keys()
+            .filter(|(_, id)| *id == hid::KEYBOARD)
+            .map(|(a, _)| *a)
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Send a report to the current target. Returns false when the target is not connected.
+    pub async fn send(&self, id: u8, report: &[u8]) -> bool {
+        let writer = {
+            let s = self.state.lock().unwrap();
+            s.target.and_then(|t| s.writers.get(&(t, id)).cloned())
+        };
+        let Some(w) = writer else { return false };
+        match w.send(report).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::debug!("report {id} to {}: {e}", w.device_address());
+                false
+            }
+        }
+    }
+}
+
+async fn is_bonded(adapter: &bluer::Adapter, dev: Address) -> bool {
+    match adapter.device(dev) {
+        Ok(d) => d.is_paired().await.unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+fn report_len(id: u8) -> usize {
+    match id {
+        hid::KEYBOARD => 8,
+        hid::MOUSE => 7,
+        hid::ABS_MOUSE => 5,
+        _ => 2,
+    }
+}
+
+fn advertisement(name: &str) -> Advertisement {
+    Advertisement {
+        advertisement_type: Type::Peripheral,
+        service_uuids: [HID_SERVICE].into_iter().collect(),
+        appearance: Some(APPEARANCE_HID),
+        discoverable: Some(true),
+        local_name: Some(name.into()),
+        ..Default::default()
+    }
+}
+
+/// After suspend/resume the adapter powers off and on; advertise again so bonded
+/// devices find the PC and reconnect by themselves.
+async fn readvertise_on_power(
+    adapter: bluer::Adapter,
+    name: String,
+    mut handle: AdvertisementHandle,
+) {
+    let Ok(mut events) = adapter.events().await else {
+        return;
+    };
+    while let Some(ev) = events.next().await {
+        if let bluer::AdapterEvent::PropertyChanged(bluer::AdapterProperty::Powered(true)) = ev {
+            drop(handle);
+            match adapter.advertise(advertisement(&name)).await {
+                Ok(h) => {
+                    tracing::info!("adapter powered on again, advertising restarted");
+                    handle = h;
+                }
+                Err(e) => {
+                    tracing::error!("re-advertising failed: {e}");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// The GATT database and the tasks that hand out its notify sockets.
+#[derive(Clone)]
+struct Gatt {
+    adapter: bluer::Adapter,
+    state: Arc<Mutex<State>>,
+    events: mpsc::UnboundedSender<Event>,
+    reregister: mpsc::UnboundedSender<()>,
+}
+
+impl Gatt {
+    async fn serve(&self) -> Result<ApplicationHandle> {
+        let generation = self.state.lock().unwrap().generation;
         let mut reports = Vec::new();
         let mut characteristics = vec![
             Characteristic {
@@ -228,167 +375,100 @@ impl Hid {
             ],
             ..Default::default()
         };
-        let app = adapter
+        let app = self
+            .adapter
             .serve_gatt_application(app)
             .await
             .context("registering GATT application")?;
+        for (id, control) in reports {
+            tokio::spawn(self.clone().subscriptions(id, control, generation));
+        }
+        Ok(app)
+    }
 
-        let adv = adapter
-            .advertise(advertisement())
-            .await
-            .context("starting LE advertising")?;
-        tokio::spawn(readvertise_on_power(adapter.clone(), adv));
-
-        for (id, mut control) in reports {
-            let state = state.clone();
-            let tx = tx.clone();
-            let adapter = adapter.clone();
+    async fn subscriptions(self, id: u8, mut control: CharacteristicControl, generation: u64) {
+        let Gatt {
+            adapter,
+            state,
+            events: tx,
+            ..
+        } = &self;
+        while let Some(ev) = control.next().await {
+            let CharacteristicControlEvent::Notify(writer) = ev else {
+                continue;
+            };
+            let addr = writer.device_address();
+            let writer = Arc::new(writer);
+            let pairing = state.lock().unwrap().pairing;
+            if !pairing && !is_bonded(adapter, addr).await {
+                tracing::warn!("ignoring HID subscription from unpaired device {addr}");
+                continue;
+            }
+            let name = match adapter.device(addr) {
+                Ok(d) => d.alias().await.unwrap_or_default(),
+                Err(_) => String::new(),
+            };
+            let new = {
+                let mut s = state.lock().unwrap();
+                s.writers.insert((addr, id), writer.clone());
+                s.names.insert(addr, name.clone()).is_none()
+            };
+            if new && pairing {
+                let _ = tx.send(Event::Paired {
+                    address: addr,
+                    name,
+                });
+            }
+            tracing::debug!("{addr} subscribed to report {id}");
+            if id == hid::KEYBOARD {
+                let _ = tx.send(Event::Ready(addr));
+            }
+            let this = self.clone();
             tokio::spawn(async move {
-                while let Some(ev) = control.next().await {
-                    let CharacteristicControlEvent::Notify(writer) = ev else {
-                        continue;
-                    };
-                    let addr = writer.device_address();
-                    let writer = Arc::new(writer);
-                    let new = {
-                        let mut s = state.lock().unwrap();
-                        s.pairing && s.allowed.insert(addr)
-                    };
-                    if new {
-                        let name = match adapter.device(addr) {
-                            Ok(d) => d.alias().await.unwrap_or_default(),
-                            Err(_) => String::new(),
-                        };
-                        let _ = tx.send(Event::Paired {
-                            address: addr,
-                            name,
-                        });
-                    }
-                    let known = {
-                        let mut s = state.lock().unwrap();
-                        let known = s.allowed.contains(&addr);
-                        if known {
-                            s.writers.insert((addr, id), writer.clone());
-                        }
-                        known
-                    };
-                    if !known {
-                        tracing::warn!("ignoring HID subscription from unpaired device {addr}");
-                        continue;
-                    }
-                    tracing::debug!("{addr} subscribed to report {id}");
+                let _ = writer.closed().await;
+                let mut s = this.state.lock().unwrap();
+                if s.writers
+                    .get(&(addr, id))
+                    .is_some_and(|w| Arc::ptr_eq(w, &writer))
+                {
+                    s.writers.remove(&(addr, id));
                     if id == hid::KEYBOARD {
-                        let _ = tx.send(Event::Ready(addr));
-                    }
-                    let (state, tx) = (state.clone(), tx.clone());
-                    tokio::spawn(async move {
-                        let _ = writer.closed().await;
-                        let mut s = state.lock().unwrap();
-                        if s.writers
-                            .get(&(addr, id))
-                            .is_some_and(|w| Arc::ptr_eq(w, &writer))
-                        {
-                            s.writers.remove(&(addr, id));
-                            if id == hid::KEYBOARD {
-                                let _ = tx.send(Event::Gone(addr));
-                            }
+                        let _ = this.events.send(Event::Gone(addr));
+                        if s.generation == generation {
+                            let _ = this.reregister.send(());
                         }
-                    });
+                    }
                 }
             });
         }
-
-        tracing::info!(
-            "HID peripheral up on {} ({})",
-            adapter.name(),
-            adapter.address().await?
-        );
-        Ok((
-            Hid {
-                state,
-                _handles: Arc::new((app, agent)),
-            },
-            rx,
-        ))
     }
 
-    pub fn set_target(&self, addr: Option<Address>) {
-        self.state.lock().unwrap().target = addr;
-    }
-
-    pub fn target(&self) -> Option<Address> {
-        self.state.lock().unwrap().target
-    }
-
-    /// Devices with an open keyboard notify socket.
-    pub fn ready(&self) -> Vec<Address> {
-        let s = self.state.lock().unwrap();
-        let mut v: Vec<_> = s
-            .writers
-            .keys()
-            .filter(|(_, id)| *id == hid::KEYBOARD)
-            .map(|(a, _)| *a)
-            .collect();
-        v.sort();
-        v
-    }
-
-    /// Send a report to the current target. Returns false when the target is not connected.
-    pub async fn send(&self, id: u8, report: &[u8]) -> bool {
-        let writer = {
-            let s = self.state.lock().unwrap();
-            s.target.and_then(|t| s.writers.get(&(t, id)).cloned())
-        };
-        let Some(w) = writer else { return false };
-        match w.send(report).await {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::debug!("report {id} to {}: {e}", w.device_address());
-                false
-            }
-        }
-    }
-}
-
-fn report_len(id: u8) -> usize {
-    match id {
-        hid::KEYBOARD => 8,
-        hid::MOUSE => 7,
-        hid::ABS_MOUSE => 5,
-        _ => 2,
-    }
-}
-
-fn advertisement() -> Advertisement {
-    Advertisement {
-        advertisement_type: Type::Peripheral,
-        service_uuids: [HID_SERVICE].into_iter().collect(),
-        appearance: Some(APPEARANCE_HID),
-        discoverable: Some(true),
-        local_name: Some("iPhone Mirror".into()),
-        ..Default::default()
-    }
-}
-
-/// After suspend/resume the adapter powers off and on; advertise again so bonded
-/// devices find the PC and reconnect by themselves.
-async fn readvertise_on_power(adapter: bluer::Adapter, mut handle: AdvertisementHandle) {
-    let Ok(mut events) = adapter.events().await else {
-        return;
-    };
-    while let Some(ev) = events.next().await {
-        if let bluer::AdapterEvent::PropertyChanged(bluer::AdapterProperty::Powered(true)) = ev {
-            drop(handle);
-            match adapter.advertise(advertisement()).await {
-                Ok(h) => {
-                    tracing::info!("adapter powered on again, advertising restarted");
-                    handle = h;
+    /// BlueZ keeps the CCC state of a bonded device across disconnects, so when the device
+    /// reconnects and subscribes again nothing reaches the app and input stays dead. Serving a
+    /// fresh database gives new handles with clean CCC state; the device notices the changed
+    /// database and subscribes again.
+    async fn reregister_on_drop(
+        self,
+        mut app: ApplicationHandle,
+        mut rx: mpsc::UnboundedReceiver<()>,
+    ) {
+        while rx.recv().await.is_some() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            while rx.try_recv().is_ok() {}
+            self.state.lock().unwrap().generation += 1;
+            drop(app);
+            // Unregistering runs in the background; let BlueZ drop the old services first.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            app = loop {
+                match self.serve().await {
+                    Ok(app) => break app,
+                    Err(e) => {
+                        tracing::error!("re-registering GATT application: {e:#}");
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
                 }
-                Err(e) => {
-                    tracing::error!("re-advertising failed: {e}");
-                    return;
-                }
-            }
+            };
+            tracing::info!("GATT database served again so a dropped device can subscribe anew");
         }
     }
 }

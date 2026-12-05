@@ -20,13 +20,13 @@ iOS/iPadOS 26 or later should behave the same.
 
 ## Install dependencies
 
-You need Rust 1.92 or newer, BlueZ 5.66 or newer, GStreamer 1.24 or newer with VA-API and
-libav plugins, and a Vulkan or OpenGL driver.
+You need Rust 1.92 or newer, BlueZ 5.66 or newer, GStreamer 1.24 or newer with the libav
+plugins (FFmpeg decoders), and a Vulkan or OpenGL driver.
 
 **Arch Linux / CachyOS**
 
 ```bash
-sudo pacman -S --needed rust bluez bluez-utils dbus gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugin-va gst-libav vulkan-icd-loader
+sudo pacman -S --needed rust bluez bluez-utils dbus gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav vulkan-icd-loader
 ```
 
 **Debian 13 / Ubuntu 24.04 or newer**
@@ -45,7 +45,7 @@ On Fedora the H.265 and AAC-ELD decoders may need the full FFmpeg build from RPM
 (`gstreamer1-libav`). Check the decoders with:
 
 ```bash
-gst-inspect-1.0 vah264dec vah265dec avdec_aac | grep -E "^Factory|Long-name"
+gst-inspect-1.0 avdec_h264 avdec_h265 avdec_aac | grep -E "^Factory|Long-name"
 ```
 
 ## Build
@@ -56,6 +56,19 @@ cargo build --release
 ```
 
 The binary is `linux/target/release/iphone-mirror`.
+
+### Start automatically
+
+Install the binary and the systemd user service. It starts with your desktop session and
+restarts after a crash:
+
+```bash
+cargo install --path linux --locked
+cp linux/iphone-mirror.service ~/.config/systemd/user/
+systemctl --user enable --now iphone-mirror
+```
+
+Logs: `journalctl --user -u iphone-mirror -f`. Stop it: `systemctl --user stop iphone-mirror`.
 
 ## BlueZ setup
 
@@ -108,25 +121,40 @@ sudo firewall-cmd --permanent --zone=home --add-source=192.168.178.0/24 && sudo 
 ### 1. Pair over Bluetooth
 
 1. Run `iphone-mirror pair` on the PC.
-2. On the device open **Settings > Bluetooth** and tap **iPhone Mirror** under
-   "Other Devices".
+2. On the device open **Settings > Bluetooth** and tap the PC under "Other Devices". It
+   shows the PC's Bluetooth name, which `pair` prints (for example `cachyos-x8664`). To
+   rename it, run `bluetoothctl system-alias "New Name"` before pairing. If the PC is
+   already paired for audio, tap **(i) > Forget This Device** on it first, then pair again.
 3. If the device shows a code, compare it with the code in the terminal and tap **Pair**.
 4. The terminal prints `paired <name> (<address>)`. Repeat for the second device, then
    press Ctrl+C.
 
-The devices are saved in `~/.config/iphone-mirror/config.toml`. Keep the device's
-Bluetooth name the same as its device name (Settings > General > About > Name): input
-follows the mirroring device by matching that name.
+BlueZ keeps the pairing; every paired device gets input. Keep the device's Bluetooth name the
+same as its device name (Settings > General > About > Name): input follows the mirroring
+device by matching that name.
 
 ### 2. Turn on the pointer (iPhone only)
 
 The iPhone shows a mouse pointer only through AssistiveTouch:
 
 1. **Settings > Accessibility > Touch > AssistiveTouch**: turn it on.
-2. In the same screen, under **Pointer Devices**, open **Devices**: "iPhone Mirror" is
-   listed. Set **Tracking Speed** to taste.
-3. Optional: turn off **Always Show Menu** so the floating button only appears with the
-   pointer.
+2. In the same screen, under **Pointer Devices**, open **Devices**: the PC is listed while
+   `iphone-mirror` runs. Set **Tracking Speed** to taste.
+3. The iPhone has no keyboard shortcut for App Switcher, Control Center and Notification
+   Center, so those hotkeys click mouse buttons 3, 4 and 5. Assign them once:
+   1. Under **Devices**, tap the PC, then **Customize Additional Buttons**.
+   2. When iOS asks you to press a button, press the hotkey from the table below in the
+      mirror window. A row such as **Button 3** appears.
+   3. Tap the row, type the action into the search field, pick it and close the sheet.
+
+   | Press in the window | Row | Assign (German iOS) |
+   |---|---|---|
+   | Ctrl+Alt+A or middle click | Button 3 | App Switcher (App-Umschalter) |
+   | Ctrl+Alt+C | Button 4 | Control Center (Kontrollzentrum) |
+   | Ctrl+Alt+N | Button 5 | Notification Center (Mitteilungszentrale) |
+
+   On German iOS the path is **Einstellungen > Bedienungshilfen > Tippen > AssistiveTouch >
+   Zeigegeräte > Geräte > (PC) > Zusätzliche Tasten anpassen …**.
 
 The iPad shows a pointer by itself. Tracking speed is under **Settings > Accessibility >
 Pointer Control**.
@@ -143,30 +171,36 @@ With German set, umlauts and `ß` come from the keys where a German keyboard has
 
 ### 4. Start mirroring
 
-1. Run `iphone-mirror` (same as `iphone-mirror run`).
+1. Run `iphone-mirror` (same as `iphone-mirror run`), or let the service run it. It waits in
+   the background without a window.
 2. On the device open **Control Center > Screen Mirroring** and choose the PC's name. This
    is Screen Mirroring, not the AirPlay audio button in the media card.
 
 ## Using the window
+
+The window opens when a device starts Screen Mirroring and closes when it stops. Closing
+it hides the mirror until the next session; the program keeps running.
 
 The window has the device's shape, has no title bar and stays on top (on X11; see
 [Known limitations](#known-limitations) for Wayland).
 
 - **Move the window**: drag its top edge (the top 28 pixels). On KDE, Meta+drag works
   anywhere, Meta+right-drag resizes.
-- **Capture mode** (default): click into the window. The PC pointer disappears, a blue
-  border and a hint appear, and mouse and keyboard go to the device. Press **Right Ctrl** to
-  get the mouse back. Switching to another window also releases it.
-- **Click-to-position mode** (Ctrl+Alt+M): the PC pointer stays free. Moving it over the
-  video moves the device pointer to the same spot, clicks and drags happen there, and keys
-  go to the device while the window has focus.
+- **Click-to-position mode** (default): the PC pointer stays free and visible. Moving it
+  over the video puts the device pointer on the same spot, clicks and drags happen there, and
+  keys go to the device while the window has focus. Your PC pointer shows the position
+  instantly; the device's pointer follows in the video.
+- **Capture mode** (Ctrl+Alt+M, then click into the window): the PC pointer is locked to
+  the window and drawn as a white dot over the video, so it never waits for the video. A
+  blue border and a hint appear. Press **Right Ctrl** to get the mouse back. Switching to
+  another window also releases it.
 
 | Mouse on the PC | On the device |
 |---|---|
 | Left click | Click/tap |
 | Right click | Secondary click (context menu) |
-| Wheel, touchpad scroll | Scroll |
-| Middle click | Middle button |
+| Wheel, touchpad scroll | Scroll: each notch is a short drag that moves about a quarter screen |
+| Middle click | Button 3 (App Switcher once assigned) |
 
 ### Key bindings
 
@@ -174,7 +208,7 @@ Default PC hotkeys (work in both modes while the window has focus):
 
 | PC keys | Action |
 |---|---|
-| Ctrl+Alt+H | Home |
+| Esc, Ctrl+Alt+H | Home |
 | Ctrl+Alt+A | App Switcher |
 | Ctrl+Alt+C | Control Center |
 | Ctrl+Alt+N | Notification Center |
@@ -184,22 +218,22 @@ Default PC hotkeys (work in both modes while the window has focus):
 | Ctrl+Alt+P | Play/Pause |
 | Ctrl+Alt+3 | Screenshot |
 | Ctrl+Alt+D | Send input to the next connected device |
-| Ctrl+Alt+M | Switch between capture and click-to-position |
+| Ctrl+Alt+M | Switch between click-to-position and capture |
 | Right Ctrl | Release the captured mouse |
 
-What each action sends to the device is set in `[shortcuts]`. The defaults are standard
-iOS hardware keyboard shortcuts and HID consumer keys; verify them on your devices with
-[TESTING.md](TESTING.md):
+What each action sends to the device is set in `[shortcuts]`. Esc is bound to Home, so it
+does not reach apps; remove `esc = "home"` from `[bindings]` to send it. Tested on an
+iPhone 13 with iOS 27:
 
 | Action | Sent to the device |
 |---|---|
-| Home | Consumer key AC Home (`consumer:0x223`) |
-| App Switcher | Globe+Up |
-| Control Center | Globe+C |
-| Notification Center | Globe+N |
-| Spotlight | Cmd+Space |
+| Home | Consumer key AC Home (`consumer:0x223`), works |
+| App Switcher | Mouse button 3 (`button:3`) assigned in AssistiveTouch, works |
+| Control Center | Mouse button 4 (`button:4`) assigned in AssistiveTouch, works |
+| Notification Center | Mouse button 5 (`button:5`) assigned in AssistiveTouch, works |
+| Spotlight | Cmd+Space, works |
 | Lock | Consumer key Power (`consumer:0x30`) |
-| Volume | Consumer keys `0xE9` / `0xEA` |
+| Volume | Consumer keys `0xE9` / `0xEA`, works |
 | Play/Pause | Consumer key `0xCD` |
 | Screenshot | Cmd+Shift+3 |
 
@@ -210,7 +244,9 @@ Pair both devices once. Both stay connected. Input goes to the device that is mi
 connected devices. The window title shows where input goes.
 
 After the device sleeps or the PC resumes from suspend, the device reconnects over
-Bluetooth by itself; wake or unlock it if it does not.
+Bluetooth by itself; wake or unlock it if it does not. Input returns about 3 seconds after
+it reconnects: BlueZ forgets a bonded device's subscriptions silently, so the program serves
+its Bluetooth services again whenever a device drops, which makes the device subscribe anew.
 
 ## Configuration
 
@@ -226,25 +262,23 @@ hevc = true                # allow H.265; set false if a device shows a black sc
 audio = true
 always_on_top = true
 release_key = "ControlRight"   # winit KeyCode name, e.g. "Pause", "F12"
-pointer_gain = 1.0         # capture mode; also counts per point for the fallback below
-absolute_pointer = true    # false: click-to-position homes the pointer and moves relatively
+pointer_gain = 1.0         # capture mode speed; 1.0 = one window pixel per mouse count
+report_interval_ms = 8      # min gap between pointer reports; lower if motion is choppy
 
 [bindings]                 # PC hotkey -> action
+"esc" = "home"
 "ctrl+alt+h" = "home"
 
 [shortcuts]                # action -> what the device receives
 home = "consumer:0x223"
-app_switcher = "globe+up"
-
-[[devices]]
-address = "AA:BB:CC:DD:EE:FF"
-name = "My iPhone"
+app_switcher = "button:3"
 ```
 
 Combo syntax: modifiers `ctrl`, `shift`, `alt`/`option`, `cmd`, `globe`, joined with `+`
 and a key (`a`-`z`, `0`-`9`, `f1`-`f12`, `up`, `down`, `left`, `right`, `space`, `tab`,
 `enter`, `escape`, `backspace`, `delete`, `home`, `end`, `pageup`, `pagedown`), or
-`consumer:0xNNN` for a HID consumer usage.
+`consumer:0xNNN` for a HID consumer usage, or `button:N` (1 to 5) for a mouse button click.
+Default bindings and shortcuts missing from your file are added at start; your entries win.
 
 Logging uses `RUST_LOG`, for example `RUST_LOG=debug iphone-mirror`.
 
@@ -279,8 +313,7 @@ cd linux && cargo test
 
 ## Known limitations
 
-- **Not verified on real devices yet.** Pairing, reconnect, shortcuts and latency need the
-  checks in [TESTING.md](TESTING.md).
+- **iPad not verified yet.** The iPhone 13 checks are in [TESTING.md](TESTING.md).
 - **Wayland and always on top.** Wayland has no protocol for staying on top, so
   `always_on_top` only works on X11. On KDE Plasma add a window rule: System Settings >
   Window Management > Window Rules > Add New, set **Window class** to `iphone-mirror`
@@ -304,15 +337,12 @@ cd linux && cargo test
 - **Resizing** the frameless window needs the compositor's shortcut (KDE: Meta+right-drag).
 - **Rounded corners** need a compositor that supports transparent windows; otherwise the
   corners are black.
-- **Scrolling in click-to-position mode** uses the relative wheel; AssistiveTouch on the
-  iPhone may ignore it while the absolute pointer is active.
-- **Homing fallback** (`absolute_pointer = false`) is approximate because iOS accelerates
-  relative motion. Closed-loop correction from the video is not implemented.
+- **Scrolling** is a short drag from the pointer, because iOS ignores the mouse wheel in
+  system apps such as Settings (TikTok reads it, most of iOS does not). iOS adds a short
+  glide after each notch, and over a slider the drag moves the slider instead.
 - **One mirroring session at a time.** A second device that starts mirroring replaces the
   first.
 - **No tray icon.** Use the hotkeys and the window title.
-- **Changing the HID descriptor** (a future update of this program) requires forgetting
-  "iPhone Mirror" on the device and pairing again, because iOS caches it.
 - AirPlay audio-only streaming and video casting from apps (HLS) are not supported, only
   Screen Mirroring.
 

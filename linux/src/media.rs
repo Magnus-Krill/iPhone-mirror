@@ -76,31 +76,27 @@ fn video_pipeline(
     shared: Arc<Shared>,
     notify: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<(gst::Pipeline, gst_app::AppSrc)> {
-    let (caps, parse) = if hevc {
-        ("video/x-h265", "h265parse")
+    let (caps, parse, dec) = if hevc {
+        ("video/x-h265", "h265parse", "avdec_h265")
     } else {
-        ("video/x-h264", "h264parse")
+        ("video/x-h264", "h264parse", "avdec_h264")
     };
-    // decodebin picks vah264dec/vah265dec (rank primary+1) over the libav decoders.
+    // libav, not VA-API: vah264dec holds every frame until the next one arrives, and iOS sends
+    // frames only when the screen changes, so the last change could stay hidden for seconds.
     let p = launch(&format!(
         "appsrc name=src is-live=true do-timestamp=true format=time \
-           caps={caps},stream-format=byte-stream,alignment=au ! {parse} ! decodebin ! videoconvert ! \
+           caps={caps},stream-format=byte-stream,alignment=au ! {parse} ! {dec} ! \
+         videoconvert n-threads=0 ! video/x-raw,format=RGBA ! \
          textoverlay name=hint valignment=top halignment=center font-desc=\"Sans Bold 28\" silent=true ! \
-         videoconvert ! video/x-raw,format=RGBA ! appsink name=sink sync=false max-buffers=1 drop=true"
+         appsink name=sink sync=false max-buffers=1 drop=true"
     ))?;
-    p.connect_deep_element_added(|_, _, el| {
-        if let Some(f) = el.factory()
-            && f.klass().contains("Decoder")
-        {
-            tracing::info!("video decoder: {}", f.name());
-        }
-    });
     let overlay = p.by_name("hint").unwrap();
     let hint = shared.hint.lock().unwrap().clone();
     overlay.set_property("text", &hint);
     overlay.set_property("silent", hint.is_empty());
     *shared.overlay.lock().unwrap() = Some(overlay);
     let sink: gst_app::AppSink = p.by_name("sink").unwrap().downcast().unwrap();
+    let mut lat = Vec::new();
     sink.set_callbacks(
         gst_app::AppSinkCallbacks::builder()
             .new_sample(move |sink| {
@@ -108,6 +104,20 @@ fn video_pipeline(
                 let (Some(buf), Some(caps)) = (sample.buffer(), sample.caps()) else {
                     return Ok(gst::FlowSuccess::Ok);
                 };
+                // PTS is the arrival time (do-timestamp), so this is decode + convert time.
+                if let (Some(pts), Some(now)) = (buf.pts(), sink.current_running_time()) {
+                    lat.push(now.saturating_sub(pts).nseconds() as f64 / 1e6);
+                    if lat.len() >= 300 {
+                        lat.sort_by(f64::total_cmp);
+                        tracing::info!(
+                            "video latency (arrival to decoded frame): median {:.1} ms, p95 {:.1} ms, max {:.1} ms",
+                            lat[lat.len() / 2],
+                            lat[lat.len() * 95 / 100],
+                            lat[lat.len() - 1]
+                        );
+                        lat.clear();
+                    }
+                }
                 let info =
                     gst_video::VideoInfo::from_caps(caps).map_err(|_| gst::FlowError::Error)?;
                 let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buf, &info)

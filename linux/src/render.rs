@@ -11,6 +11,7 @@ struct U {
     rect: vec4f,
     border_color: vec4f,
     bg: vec4f,
+    // x: video present, yz: local cursor position, w: cursor radius (0 = none)
     has_tex: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
@@ -38,6 +39,10 @@ fn rounded_box(p: vec2f, half: vec2f, r: f32) -> f32 {
     if (u.border > 0.0 && d > -u.border) {
         c = u.border_color.rgb;
     }
+    let cd = distance(p, u.has_tex.yz);
+    if (cd < u.has_tex.w) {
+        c = select(vec3f(0.95), vec3f(0.1), cd > u.has_tex.w - 1.5);
+    }
     return vec4f(c * a, a);
 }
 "#;
@@ -47,6 +52,8 @@ pub struct Look {
     pub radius: f32,
     pub border: f32,
     pub border_color: [f32; 3],
+    /// Local pointer in window pixels, drawn on top of the video.
+    pub cursor: Option<[f32; 2]>,
 }
 
 pub struct Renderer {
@@ -268,10 +275,6 @@ impl Renderer {
         self.has_video = true;
     }
 
-    pub fn clear_video(&mut self) {
-        self.has_video = false;
-    }
-
     /// Size of the shown video in pixels, if any.
     pub fn video_size(&self) -> Option<(u32, u32)> {
         self.has_video
@@ -299,6 +302,7 @@ impl Renderer {
         };
         let rect = self.video_rect();
         let [r, g, b] = look.border_color;
+        let cursor = look.cursor.unwrap_or_default();
         let u: [f32; 20] = [
             self.config.width as f32,
             self.config.height as f32,
@@ -317,9 +321,9 @@ impl Renderer {
             0.005,
             1.0,
             if self.has_video { 1.0 } else { 0.0 },
-            0.0,
-            0.0,
-            0.0,
+            cursor[0],
+            cursor[1],
+            if look.cursor.is_some() { 7.0 } else { 0.0 },
         ];
         let bytes: Vec<u8> = u.iter().flat_map(|v| v.to_ne_bytes()).collect();
         self.queue.write_buffer(&self.uniforms, 0, &bytes);

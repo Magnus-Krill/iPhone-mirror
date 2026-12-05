@@ -11,7 +11,6 @@ mod render;
 mod ui;
 
 use anyhow::{Result, bail};
-use bluer::Address;
 use config::Config;
 use control::Control;
 use std::time::Instant;
@@ -29,6 +28,7 @@ fn main() -> Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,wgpu=warn,naga=warn".into()),
         )
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "run".into());
     let rt = tokio::runtime::Runtime::new()?;
@@ -47,32 +47,18 @@ fn main() -> Result<()> {
     }
 }
 
-fn device_addresses(cfg: &Config) -> Vec<Address> {
-    cfg.devices
-        .iter()
-        .filter_map(|d| d.address.parse().ok())
-        .collect()
-}
-
 async fn pair() -> Result<()> {
-    let mut cfg = Config::load()?;
-    let (_hid, mut events) = bt::Hid::start(device_addresses(&cfg), true).await?;
+    let (hid, mut events) = bt::Hid::start(true).await?;
     println!(
-        "Advertising as \"iPhone Mirror\". On the device open Settings > Bluetooth and tap it."
+        "Advertising as \"{}\". On the device open Settings > Bluetooth and tap it.",
+        hid.name
     );
     println!("Press Ctrl+C when done.");
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
             ev = events.recv() => match ev {
-                Some(bt::Event::Paired { address, name }) => {
-                    let address = address.to_string();
-                    if !cfg.devices.iter().any(|d| d.address == address) {
-                        println!("paired {name} ({address}), saved to {}", config::path().display());
-                        cfg.devices.push(config::Device { address, name,  });
-                        cfg.save()?;
-                    }
-                }
+                Some(bt::Event::Paired { address, name }) => println!("paired {name} ({address})"),
                 Some(ev) => tracing::info!("{ev:?}"),
                 None => break,
             }
@@ -83,17 +69,11 @@ async fn pair() -> Result<()> {
 
 async fn hid_console() -> Result<()> {
     let cfg = Config::load()?;
-    if cfg.devices.is_empty() {
-        bail!(
-            "no paired devices in {}; run `iphone-mirror pair` first",
-            config::path().display()
-        );
-    }
-    let (hid, mut events) = bt::Hid::start(device_addresses(&cfg), false).await?;
+    let (hid, mut events) = bt::Hid::start(false).await?;
     let ctl = Control::new(hid.clone());
     println!(
-        "commands: devices | target <n> | move <dx> <dy> | abs <x> <y> | click [left|right] | absclick <x> <y> \
-         | home <x> <y> <gain> | scroll <n> | pan <n> | type <text> | combo <spec> | action <name> | bench <n> | quit"
+        "commands: devices | target <n> | abs <x> <y> | click [left|right|middle] | absclick <x> <y> \
+         | drag <x0> <y0> <x1> <y1> | scroll <n> | pan <n> | type <text> | combo <spec> | action <name> | bench <n> | quit"
     );
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     loop {
@@ -118,31 +98,18 @@ async fn hid_console() -> Result<()> {
         let rest = line.split_once(' ').map(|(_, r)| r).unwrap_or_default();
         let ok = match cmd {
             "devices" => {
-                for (i, d) in cfg.devices.iter().enumerate() {
-                    let up = d
-                        .address
-                        .parse()
-                        .is_ok_and(|a: Address| hid.ready().contains(&a));
-                    println!(
-                        "{i}: {} {} {}",
-                        d.name,
-                        d.address,
-                        if up { "connected" } else { "-" }
-                    );
+                for (i, a) in hid.ready().into_iter().enumerate() {
+                    println!("{i}: {} {a}", hid.device_name(a));
                 }
                 true
             }
             "target" => {
-                let a = cfg
-                    .devices
-                    .get(num(0) as usize)
-                    .and_then(|d| d.address.parse().ok());
+                let a = hid.ready().get(num(0) as usize).copied();
                 hid.set_target(a);
                 a.is_some()
             }
-            "move" => ctl.mouse(num(0) as i32, num(1) as i32, 0, 0).await,
-            "scroll" => ctl.mouse(0, 0, num(0) as i32, 0).await,
-            "pan" => ctl.mouse(0, 0, 0, num(0) as i32).await,
+            "scroll" => ctl.scroll(num(0) as i32, 0).await,
+            "pan" => ctl.scroll(0, num(0) as i32).await,
             "click" => {
                 ctl.click(control::button_mask(
                     args.first().copied().unwrap_or("left"),
@@ -151,7 +118,17 @@ async fn hid_console() -> Result<()> {
             }
             "abs" => ctl.hover(num(0), num(1)).await,
             "absclick" => ctl.abs_click(num(0), num(1), hid::button::LEFT).await,
-            "home" => ctl.home_and_move(num(0), num(1), num(2)).await,
+            "drag" => {
+                let (x0, y0, x1, y1) = (num(0), num(1), num(2), num(3));
+                ctl.hover(x0, y0).await;
+                ctl.button(hid::button::LEFT, true).await;
+                for i in 1..=15 {
+                    let t = f64::from(i) / 15.0;
+                    tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+                    ctl.hover(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t).await;
+                }
+                ctl.button(hid::button::LEFT, false).await
+            }
             "type" => {
                 let skipped = ctl.type_text(rest).await;
                 if !skipped.is_empty() {
@@ -182,7 +159,7 @@ async fn hid_console() -> Result<()> {
                 let mut times = Vec::with_capacity(n);
                 for i in 0..n {
                     let t = Instant::now();
-                    ctl.mouse(if i % 2 == 0 { 1 } else { -1 }, 0, 0, 0).await;
+                    ctl.hover(if i % 2 == 0 { 0.5 } else { 0.501 }, 0.5).await;
                     times.push(t.elapsed().as_secs_f64() * 1000.0);
                     tokio::time::sleep(std::time::Duration::from_millis(8)).await;
                 }
@@ -277,7 +254,7 @@ fn run(rt: tokio::runtime::Runtime) -> Result<()> {
             tracing::error!("AirPlay receiver stopped: {e:#}");
         }
     });
-    let (hid, input) = match rt.block_on(bt::Hid::start(device_addresses(&cfg), false)) {
+    let (hid, input) = match rt.block_on(bt::Hid::start(false)) {
         Ok((hid, mut events)) => {
             let proxy = event_loop.create_proxy();
             rt.spawn(async move {
@@ -295,7 +272,7 @@ fn run(rt: tokio::runtime::Runtime) -> Result<()> {
                 Control::new(hid.clone()),
                 rx,
                 shortcuts,
-                cfg.pointer_gain,
+                std::time::Duration::from_millis(cfg.report_interval_ms),
             ));
             (Some(hid), Some(tx))
         }
@@ -304,9 +281,6 @@ fn run(rt: tokio::runtime::Runtime) -> Result<()> {
             (None, None)
         }
     };
-    if cfg.devices.is_empty() {
-        tracing::warn!("no paired devices; run `iphone-mirror pair` to enable control");
-    }
     let mut app = ui::App::new(cfg, shared, hid, input);
     event_loop.run_app(&mut app)?;
     Ok(())

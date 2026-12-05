@@ -21,26 +21,18 @@ pub struct Config {
     pub always_on_top: bool,
     /// PC key that releases a captured mouse (winit KeyCode name).
     pub release_key: String,
-    /// Relative pointer gain in capture mode.
+    /// Pointer speed in capture mode; 1.0 moves one window pixel per PC mouse count.
     pub pointer_gain: f64,
-    /// Click-to-position uses the absolute HID pointer; false falls back to homing + relative moves.
-    pub absolute_pointer: bool,
+    /// Minimum gap between pointer reports. Faster than the Bluetooth link queues reports
+    /// inside BlueZ and the pointer lags; lower it only if motion feels choppy.
+    pub report_interval_ms: u64,
     /// PC hotkeys (combo syntax, see README) -> action name.
     pub bindings: BTreeMap<String, String>,
     /// Action name -> combo sent to the device.
     pub shortcuts: BTreeMap<String, String>,
-    pub devices: Vec<Device>,
     /// Receiver identity, generated on first start.
     pub device_id: String,
     pub ed25519_seed: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Device {
-    /// Bluetooth identity address of the bonded device.
-    pub address: String,
-    /// Bluetooth name; also matched against the AirPlay client name.
-    pub name: String,
 }
 
 fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -64,8 +56,9 @@ impl Default for Config {
             always_on_top: true,
             release_key: "ControlRight".into(),
             pointer_gain: 1.0,
-            absolute_pointer: true,
+            report_interval_ms: 8,
             bindings: map(&[
+                ("esc", "home"),
                 ("ctrl+alt+h", "home"),
                 ("ctrl+alt+a", "app_switcher"),
                 ("ctrl+alt+c", "control_center"),
@@ -81,9 +74,11 @@ impl Default for Config {
             ]),
             shortcuts: map(&[
                 ("home", "consumer:0x223"),
-                ("app_switcher", "globe+up"),
-                ("control_center", "globe+c"),
-                ("notification_center", "globe+n"),
+                // The iPhone has no keyboard shortcut for these; assign the buttons in
+                // AssistiveTouch > Devices (see README).
+                ("app_switcher", "button:3"),
+                ("control_center", "button:4"),
+                ("notification_center", "button:5"),
                 ("spotlight", "cmd+space"),
                 ("lock", "consumer:0x30"),
                 ("volume_up", "consumer:0xE9"),
@@ -91,7 +86,6 @@ impl Default for Config {
                 ("play_pause", "consumer:0xCD"),
                 ("screenshot", "cmd+shift+3"),
             ]),
-            devices: Vec::new(),
             device_id: String::new(),
             ed25519_seed: String::new(),
         }
@@ -115,6 +109,14 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
         };
+        // New default bindings and shortcuts reach existing configs; saved entries win.
+        let defaults = Config::default();
+        for (k, v) in defaults.bindings {
+            cfg.bindings.entry(k).or_insert(v);
+        }
+        for (k, v) in defaults.shortcuts {
+            cfg.shortcuts.entry(k).or_insert(v);
+        }
         if cfg.device_id.is_empty() || cfg.ed25519_seed.is_empty() {
             let mut rng = rand::rng();
             let mut mac: [u8; 6] = rng.random();

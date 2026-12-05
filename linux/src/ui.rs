@@ -45,6 +45,8 @@ pub struct App {
     scroll: (f64, f64),
     /// Click-to-position mode instead of capture mode.
     point_mode: bool,
+    /// Capture-mode pointer as a fraction of the screen; drawn locally so it never waits for the video.
+    vcur: (f64, f64),
     /// Last cursor position over the window, physical pixels.
     cursor: Option<(f64, f64)>,
     /// Hardware model of the mirroring client, e.g. iPhone14,5.
@@ -107,7 +109,8 @@ impl App {
             captured: false,
             modifiers: ModifiersState::empty(),
             scroll: (0.0, 0.0),
-            point_mode: false,
+            point_mode: true,
+            vcur: (0.5, 0.5),
             cursor: None,
             model: String::new(),
         }
@@ -124,13 +127,9 @@ impl App {
     }
 
     fn device_name(&self, a: Address) -> String {
-        let s = a.to_string();
-        self.cfg
-            .devices
-            .iter()
-            .find(|d| d.address == s)
-            .map(|d| d.name.clone())
-            .unwrap_or(s)
+        self.hid
+            .as_ref()
+            .map_or_else(|| a.to_string(), |h| h.device_name(a))
     }
 
     fn set_target(&mut self, a: Option<Address>) {
@@ -151,12 +150,10 @@ impl App {
     /// The paired device whose Bluetooth name matches the mirroring client, if connected.
     fn mirroring_device(&self) -> Option<Address> {
         let client = self.client.as_ref()?.to_lowercase();
-        self.cfg
-            .devices
+        self.ready
             .iter()
-            .filter(|d| d.name.to_lowercase() == client)
-            .filter_map(|d| d.address.parse().ok())
-            .find(|a| self.ready.contains(a))
+            .copied()
+            .find(|a| self.device_name(*a).to_lowercase() == client)
     }
 
     fn next_device(&mut self) {
@@ -215,6 +212,15 @@ impl App {
         }
         w.set_cursor_visible(false);
         self.captured = true;
+        if let Some(p) = self.normalized() {
+            self.vcur = p;
+        }
+        let (x, y) = self.vcur;
+        self.send(Input::Hover {
+            x,
+            y,
+            at: Instant::now(),
+        });
         self.refresh();
     }
 
@@ -285,24 +291,14 @@ impl App {
             MouseButton::Middle => button::MIDDLE,
             _ => return,
         };
-        if self.cfg.absolute_pointer {
-            if down && let Some((x, y)) = self.normalized() {
-                self.send(Input::Hover { x, y });
-            }
-            self.send(Input::Button { mask, down });
-        } else if down && let Some((x, y)) = self.normalized() {
-            let video = self
-                .renderer
-                .as_ref()
-                .and_then(Renderer::video_size)
-                .unwrap_or((1, 2));
-            self.send(Input::PointAt {
+        if down && let Some((x, y)) = self.normalized() {
+            self.send(Input::Hover {
                 x,
                 y,
-                points: screen_points(&self.model, video),
-                mask,
+                at: Instant::now(),
             });
         }
+        self.send(Input::Button { mask, down });
     }
 
     /// Top strip (logical px) that moves the frameless window instead of capturing.
@@ -346,12 +342,24 @@ impl App {
             radius: self.corner_radius(),
             border: if self.captured { 3.0 } else { 0.0 },
             border_color: [0.05, 0.45, 1.0],
+            cursor: self
+                .captured
+                .then(|| self.renderer.as_ref().map(|r| r.video_rect()))
+                .flatten()
+                .map(|[x0, y0, x1, y1]| {
+                    [
+                        x0 + (x1 - x0) * self.vcur.0 as f32,
+                        y0 + (y1 - y0) * self.vcur.1 as f32,
+                    ]
+                }),
         }
     }
 }
 
-impl ApplicationHandler<UserEvent> for App {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
+impl App {
+    /// The window exists only while a device mirrors; Wayland cannot hide a window, so it is
+    /// created and dropped instead.
+    fn open_window(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
@@ -389,12 +397,20 @@ impl ApplicationHandler<UserEvent> for App {
         self.refresh();
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn close_window(&mut self) {
+        self.release();
+        self.renderer = None;
+        self.window = None;
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, _: &ActiveEventLoop) {}
+
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => {
-                self.release();
-                el.exit();
-            }
+            // Closing hides the mirror; the next Screen Mirroring session opens it again.
+            WindowEvent::CloseRequested => self.close_window(),
             WindowEvent::Resized(size) => {
                 if let Some(r) = &mut self.renderer {
                     r.resize(size.width, size.height);
@@ -411,10 +427,13 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some((position.x, position.y));
                 if self.point_mode
-                    && self.cfg.absolute_pointer
                     && let Some((x, y)) = self.normalized()
                 {
-                    self.send(Input::Hover { x, y });
+                    self.send(Input::Hover {
+                        x,
+                        y,
+                        at: Instant::now(),
+                    });
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -482,16 +501,27 @@ impl ApplicationHandler<UserEvent> for App {
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
             && self.captured
+            && let Some(r) = &self.renderer
         {
-            self.send(Input::Motion {
-                dx,
-                dy,
+            let [x0, y0, x1, y1] = r.video_rect().map(f64::from);
+            let g = self.cfg.pointer_gain;
+            let (x, y) = (
+                (self.vcur.0 + dx * g / (x1 - x0)).clamp(0.0, 1.0),
+                (self.vcur.1 + dy * g / (y1 - y0)).clamp(0.0, 1.0),
+            );
+            self.vcur = (x, y);
+            self.send(Input::Hover {
+                x,
+                y,
                 at: Instant::now(),
             });
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Media(MediaEvent::Frame) => {
                 let mut fit = None;
@@ -508,6 +538,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Media(MediaEvent::Session { name, model }) => {
+                self.open_window(el);
                 self.model = model;
                 self.client = Some(name);
                 if let Some(a) = self.mirroring_device() {
@@ -518,11 +549,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Media(MediaEvent::Paused) => {}
             UserEvent::Media(MediaEvent::Stopped) => {
                 self.client = None;
-                self.release();
-                if let Some(r) = &mut self.renderer {
-                    r.clear_video();
-                }
-                self.refresh();
+                self.close_window();
             }
             UserEvent::Hid(bt::Event::Ready(a)) => {
                 if !self.ready.contains(&a) {
@@ -555,17 +582,6 @@ impl ApplicationHandler<UserEvent> for App {
 
 pub fn event_loop() -> anyhow::Result<EventLoop<UserEvent>> {
     Ok(EventLoop::<UserEvent>::with_user_event().build()?)
-}
-
-/// Screen size in points for the homing fallback, oriented like the video:
-/// iPad (A16) is 820x1180, iPhone 13 is 390x844.
-fn screen_points(model: &str, video: (u32, u32)) -> (f64, f64) {
-    let (w, h) = if model.starts_with("iPad") {
-        (820.0, 1180.0)
-    } else {
-        (390.0, 844.0)
-    };
-    if video.0 > video.1 { (h, w) } else { (w, h) }
 }
 
 #[cfg(test)]

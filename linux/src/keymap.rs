@@ -123,9 +123,12 @@ pub struct Combo {
     pub keys: Vec<u8>,
     pub globe: bool,
     pub consumer: Option<u16>,
+    /// Mouse button mask to click (`button:3` = middle). AssistiveTouch maps extra buttons to
+    /// actions such as Control Center that have no keyboard shortcut on the iPhone.
+    pub button: u8,
 }
 
-/// Parse `"cmd+shift+3"`, `"globe+Up"` or `"consumer:0xE9"`.
+/// Parse `"cmd+shift+3"`, `"globe+Up"`, `"consumer:0xE9"` or `"button:4"`.
 pub fn parse_combo(s: &str) -> Result<Combo, String> {
     let mut c = Combo::default();
     for part in s.split('+').map(str::trim) {
@@ -134,6 +137,13 @@ pub fn parse_combo(s: &str) -> Result<Combo, String> {
             let v = u16::from_str_radix(hex.trim_start_matches("0x"), 16)
                 .map_err(|_| format!("bad consumer usage in {s:?}"))?;
             c.consumer = Some(v);
+            continue;
+        }
+        if let Some(n) = lower.strip_prefix("button:") {
+            match n.parse::<u8>() {
+                Ok(n @ 1..=5) => c.button |= 1 << (n - 1),
+                _ => return Err(format!("button must be 1 to 5 in {s:?}")),
+            }
             continue;
         }
         match lower.as_str() {
@@ -147,7 +157,7 @@ pub fn parse_combo(s: &str) -> Result<Combo, String> {
                 .push(key_by_name(&lower).ok_or_else(|| format!("unknown key {part:?} in {s:?}"))?),
         }
     }
-    if c.keys.is_empty() && c.consumer.is_none() && !c.globe && c.modifiers == 0 {
+    if c.keys.is_empty() && c.consumer.is_none() && !c.globe && c.modifiers == 0 && c.button == 0 {
         return Err(format!("empty combo {s:?}"));
     }
     Ok(c)
@@ -278,6 +288,8 @@ mod tests {
         assert_eq!(c.keys, vec![0x52]);
         assert_eq!(parse_combo("consumer:0xE9").unwrap().consumer, Some(0xE9));
         assert_eq!(parse_combo("cmd+space").unwrap().keys, vec![0x2C]);
+        assert_eq!(parse_combo("button:4").unwrap().button, 0x08);
+        assert!(parse_combo("button:6").is_err());
         assert!(parse_combo("cmd+nope").is_err());
         assert!(parse_combo("").is_err());
     }

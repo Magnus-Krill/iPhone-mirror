@@ -1,21 +1,28 @@
-//! High-level input on top of the HID reports: clicks, scrolling, text, shortcuts,
-//! absolute positioning with the iOS quirks, and the relative homing fallback.
+//! High-level input on top of the HID reports: pointer, clicks, scrolling, text, shortcuts.
+//!
+//! iOS (AssistiveTouch) ignores mouse buttons outside the absolute report and scrolls system
+//! lists only by touch, so everything goes through the absolute report: the pointer sits exactly
+//! where the PC says, clicks land there, and scrolling is a short drag like a finger swipe.
 
 use crate::bt::Hid;
 use crate::hid::{self, Keyboard, button};
 use crate::keymap::{self, Combo};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
 /// One input cycle on iOS; a press and release closer than this can be lost.
 const FRAME: Duration = Duration::from_millis(16);
+/// Drag distance per wheel tick, as a fraction of the screen height.
+const SCROLL_STEP: f64 = 0.05;
+/// Moves per scroll drag, 32 ms apart.
+const DRAG_STEPS: u32 = 3;
 
 pub struct Control {
     pub hid: Hid,
     kb: Mutex<Keyboard>,
     buttons: Mutex<u8>,
-    /// Last absolute position; None after relative motion.
+    /// Last absolute position; None until the pointer was placed.
     abs: Mutex<Option<(f64, f64)>>,
 }
 
@@ -42,25 +49,24 @@ impl Control {
         self.hid.send(hid::KEYBOARD, &report).await
     }
 
+    async fn abs_report(&self, buttons: u8, x: f64, y: f64) -> bool {
+        self.hid
+            .send(hid::ABS_MOUSE, &hid::abs_mouse(buttons, x, y))
+            .await
+    }
+
     /// Release every key and button, e.g. when capture ends or the target changes.
     pub async fn release_all(&self) {
         *self.kb.lock().await = Keyboard::default();
         *self.buttons.lock().await = 0;
         self.hid.send(hid::KEYBOARD, &[0; 8]).await;
-        self.hid.send(hid::MOUSE, &hid::mouse(0, 0, 0, 0, 0)).await;
         self.hid.send(hid::CONSUMER, &[0, 0]).await;
-    }
-
-    pub async fn mouse(&self, dx: i32, dy: i32, wheel: i32, pan: i32) -> bool {
-        if (dx, dy) != (0, 0) {
-            *self.abs.lock().await = None;
+        if let Some((x, y)) = *self.abs.lock().await {
+            self.abs_report(0, x, y).await;
         }
-        let b = *self.buttons.lock().await;
-        self.hid
-            .send(hid::MOUSE, &hid::mouse(b, dx, dy, wheel, pan))
-            .await
     }
 
+    /// Press or release at the current pointer position; placed in the center if it never moved.
     pub async fn button(&self, mask: u8, down: bool) -> bool {
         let b = {
             let mut b = self.buttons.lock().await;
@@ -71,14 +77,15 @@ impl Control {
             }
             *b
         };
-        match *self.abs.lock().await {
-            Some((x, y)) => {
-                self.hid
-                    .send(hid::ABS_MOUSE, &hid::abs_mouse(b, x, y))
-                    .await
+        let pos = *self.abs.lock().await;
+        let (x, y) = match pos {
+            Some(p) => p,
+            None => {
+                self.hover(0.5, 0.5).await;
+                (0.5, 0.5)
             }
-            None => self.hid.send(hid::MOUSE, &hid::mouse(b, 0, 0, 0, 0)).await,
-        }
+        };
+        self.abs_report(b, x, y).await
     }
 
     pub async fn click(&self, mask: u8) -> bool {
@@ -87,20 +94,16 @@ impl Control {
         self.button(mask, false).await && ok
     }
 
-    /// Put the pointer at a normalized screen position (0..1) with the absolute report.
-    /// iOS can ignore the first absolute sample after relative motion, so a nudged one goes first.
+    /// Put the pointer at a normalized screen position (0..1). iOS can ignore the first
+    /// absolute sample after connecting, so a nudged one goes first.
     pub async fn hover(&self, x: f64, y: f64) -> bool {
         let b = *self.buttons.lock().await;
         if self.abs.lock().await.replace((x, y)).is_none() {
             let nudge = if x > 0.5 { -0.01 } else { 0.01 };
-            self.hid
-                .send(hid::ABS_MOUSE, &hid::abs_mouse(b, x + nudge, y))
-                .await;
+            self.abs_report(b, x + nudge, y).await;
             sleep(FRAME).await;
         }
-        self.hid
-            .send(hid::ABS_MOUSE, &hid::abs_mouse(b, x, y))
-            .await
+        self.abs_report(b, x, y).await
     }
 
     pub async fn abs_click(&self, x: f64, y: f64, mask: u8) -> bool {
@@ -109,29 +112,35 @@ impl Control {
         self.click(mask).await
     }
 
-    /// Relative fallback: slam the pointer into the top-left corner, then move by
-    /// `gain` HID counts per screen point. `x`/`y` are in device points.
-    pub async fn home_and_move(&self, x: f64, y: f64, gain: f64) -> bool {
-        for _ in 0..4 {
-            self.mouse(-2000, -2000, 0, 0).await;
+    /// Scroll by dragging from the pointer: wheel up (`v > 0`) pulls the content down, then the
+    /// pointer returns. iOS adds a short glide, so one notch moves about a quarter screen and
+    /// settles within half a second. Shorter or slower drags stop dead but move unreliably,
+    /// because iOS eats the first ~10 pt as touch slop.
+    pub async fn scroll(&self, v: i32, h: i32) -> bool {
+        let Some((x, y)) = *self.abs.lock().await else {
+            return false;
+        };
+        let b = *self.buttons.lock().await | button::LEFT;
+        let step = |n: i32| (f64::from(n) * SCROLL_STEP).clamp(-0.3, 0.3);
+        let (tx, ty) = ((x + step(h)).clamp(0.0, 1.0), (y + step(v)).clamp(0.0, 1.0));
+        self.abs_report(b, x, y).await;
+        // Two connection intervals apart, so BLE never delivers two moves at once (a fake flick).
+        for i in 1..=DRAG_STEPS {
+            sleep(FRAME * 2).await;
+            let t = f64::from(i) / f64::from(DRAG_STEPS);
+            self.abs_report(b, x + (tx - x) * t, y + (ty - y) * t).await;
         }
+        sleep(FRAME * 2).await;
+        self.abs_report(b & !button::LEFT, tx, ty).await;
         sleep(FRAME).await;
-        let (mut tx, mut ty) = ((x * gain).round() as i32, (y * gain).round() as i32);
-        // ponytail: fixed 127-count steps, iOS pointer acceleration makes big jumps nonlinear
-        while tx != 0 || ty != 0 {
-            let (sx, sy) = (tx.clamp(-127, 127), ty.clamp(-127, 127));
-            if !self.mouse(sx, sy, 0, 0).await {
-                return false;
-            }
-            tx -= sx;
-            ty -= sy;
-            sleep(Duration::from_millis(4)).await;
-        }
-        true
+        self.abs_report(b & !button::LEFT, x, y).await
     }
 
     pub async fn combo(&self, c: &Combo) -> bool {
         let mut ok = true;
+        if c.button != 0 {
+            ok &= self.click(c.button).await;
+        }
         if c.globe {
             ok &= self
                 .hid
@@ -193,11 +202,11 @@ pub fn button_mask(name: &str) -> u8 {
 /// Input from the window, in event order.
 #[derive(Debug)]
 pub enum Input {
-    /// Relative motion in PC mouse counts, stamped when the window received it.
-    Motion {
-        dx: f64,
-        dy: f64,
-        at: std::time::Instant,
+    /// Pointer at a normalized screen position, stamped when the window saw the movement.
+    Hover {
+        x: f64,
+        y: f64,
+        at: Instant,
     },
     Button {
         mask: u8,
@@ -214,31 +223,19 @@ pub enum Input {
     },
     /// Run a shortcut from the config by action name.
     Action(String),
-    /// Pointer over the video at a normalized position (click-to-position mode, absolute pointer).
-    Hover {
-        x: f64,
-        y: f64,
-    },
-    /// Click at a normalized position without the absolute pointer: home the cursor, then
-    /// move relatively. `points` is the device screen size in points.
-    PointAt {
-        x: f64,
-        y: f64,
-        points: (f64, f64),
-        mask: u8,
-    },
     ReleaseAll,
 }
 
-/// Apply window input to the current HID target. Motion events that queue up while a
-/// report is in flight are merged, so the pointer never lags behind the mouse.
+/// Apply window input to the current HID target. Pointer reports go out at most once per
+/// `interval`; positions that arrive in between are merged, so BlueZ never queues a backlog
+/// and the pointer stays on the mouse.
 pub async fn pump(
     ctl: Control,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<Input>,
     shortcuts: std::collections::HashMap<String, Combo>,
-    gain: f64,
+    interval: Duration,
 ) {
-    let (mut fx, mut fy) = (0.0, 0.0);
+    let mut paced = tokio::time::Instant::now();
     let mut lat = Vec::new();
     let mut next = None;
     while let Some(ev) = match next.take() {
@@ -246,23 +243,19 @@ pub async fn pump(
         None => rx.recv().await,
     } {
         match ev {
-            Input::Motion { mut dx, mut dy, at } => {
+            Input::Hover { mut x, mut y, at } => {
+                tokio::time::sleep_until(paced).await;
+                paced = tokio::time::Instant::now() + interval;
                 while let Ok(e) = rx.try_recv() {
                     match e {
-                        Input::Motion { dx: x, dy: y, .. } => (dx, dy) = (dx + x, dy + y),
+                        Input::Hover { x: nx, y: ny, .. } => (x, y) = (nx, ny),
                         other => {
                             next = Some(other);
                             break;
                         }
                     }
                 }
-                // Keep the fractional part so slow movements are not lost.
-                fx += dx * gain;
-                fy += dy * gain;
-                let (ix, iy) = (fx.trunc() as i32, fy.trunc() as i32);
-                fx -= f64::from(ix);
-                fy -= f64::from(iy);
-                if (ix, iy) != (0, 0) && ctl.mouse(ix, iy, 0, 0).await {
+                if ctl.hover(x, y).await {
                     lat.push(at.elapsed().as_secs_f64() * 1000.0);
                     if lat.len() >= 500 {
                         lat.sort_by(f64::total_cmp);
@@ -279,8 +272,17 @@ pub async fn pump(
             Input::Button { mask, down } => {
                 ctl.button(mask, down).await;
             }
-            Input::Wheel { v, h } => {
-                ctl.mouse(0, 0, v, h).await;
+            Input::Wheel { mut v, mut h } => {
+                while let Ok(e) = rx.try_recv() {
+                    match e {
+                        Input::Wheel { v: nv, h: nh } => (v, h) = (v + nv, h + nh),
+                        other => {
+                            next = Some(other);
+                            break;
+                        }
+                    }
+                }
+                ctl.scroll(v, h).await;
             }
             Input::Key { usage, down } => {
                 ctl.key(usage, down).await;
@@ -291,23 +293,6 @@ pub async fn pump(
                 }
                 None => tracing::warn!("no shortcut for action {name:?}"),
             },
-            Input::Hover { mut x, mut y } => {
-                while let Ok(e) = rx.try_recv() {
-                    match e {
-                        Input::Hover { x: nx, y: ny } => (x, y) = (nx, ny),
-                        other => {
-                            next = Some(other);
-                            break;
-                        }
-                    }
-                }
-                ctl.hover(x, y).await;
-            }
-            Input::PointAt { x, y, points, mask } => {
-                if ctl.home_and_move(x * points.0, y * points.1, gain).await {
-                    ctl.click(mask).await;
-                }
-            }
             Input::ReleaseAll => ctl.release_all().await,
         }
     }
