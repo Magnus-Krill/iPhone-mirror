@@ -1,5 +1,6 @@
 //! iphone-mirror: AirPlay mirroring receiver with Bluetooth HID control.
 
+mod airplay;
 mod bt;
 mod config;
 mod control;
@@ -13,10 +14,11 @@ use control::Control;
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-const USAGE: &str = "usage: iphone-mirror [run|pair|hid|help]
+const USAGE: &str = "usage: iphone-mirror [run|pair|hid|dump <dir>|help]
   run    mirror window with Bluetooth control (default)
   pair   make the PC visible as a Bluetooth keyboard+mouse and save devices that pair
-  hid    interactive HID test console for paired devices";
+  hid    interactive HID test console for paired devices
+  dump   receive a mirroring session and write the raw video stream to <dir>";
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -30,6 +32,9 @@ fn main() -> Result<()> {
     match cmd.as_str() {
         "pair" => rt.block_on(pair()),
         "hid" => rt.block_on(hid_console()),
+        "dump" => rt.block_on(dump(
+            std::env::args().nth(2).unwrap_or_else(|| ".".into()).into(),
+        )),
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             Ok(())
@@ -199,4 +204,46 @@ async fn hid_console() -> Result<()> {
     }
     ctl.release_all().await;
     Ok(())
+}
+
+/// Receive mirroring sessions and write each video stream to <dir> for checking with ffplay.
+async fn dump(dir: std::path::PathBuf) -> Result<()> {
+    use airplay::Media;
+    use std::io::Write;
+    let cfg = Config::load()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut file, mut frames, mut audio) = (None::<std::fs::File>, 0u64, 0u64);
+        for m in rx {
+            match m {
+                Media::VideoFormat { hevc, params, .. } => {
+                    let path = dir.join(if hevc { "video.h265" } else { "video.h264" });
+                    if file.is_none() {
+                        println!("writing {}", path.display());
+                        file = std::fs::File::create(&path).ok();
+                    }
+                    if let Some(f) = file.as_mut() {
+                        let _ = f.write_all(&params);
+                    }
+                }
+                Media::Video(au) => {
+                    frames += 1;
+                    if let Some(f) = file.as_mut() {
+                        let _ = f.write_all(&au);
+                    }
+                }
+                Media::Audio(_) => audio += 1,
+                Media::Stopped => {
+                    println!("stream ended: {frames} video frames, {audio} audio packets");
+                    file = None;
+                    (frames, audio) = (0, 0);
+                }
+                other => println!("{other:?}"),
+            }
+        }
+    });
+    tokio::select! {
+        r = airplay::serve(cfg.airplay_settings(), cfg.seed(), tx) => r,
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    }
 }

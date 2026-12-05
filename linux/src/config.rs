@@ -152,3 +152,17 @@ impl Config {
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
+
+impl Config {
+    pub fn airplay_settings(&self) -> crate::airplay::Settings {
+        crate::airplay::Settings {
+            name: self.name.clone(),
+            device_id: self.device_id.clone(),
+            width: self.width,
+            height: self.height,
+            fps: self.fps,
+            hevc: self.hevc,
+            audio: self.audio,
+        }
+    }
+}
