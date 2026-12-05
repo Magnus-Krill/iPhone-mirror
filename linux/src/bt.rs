@@ -56,7 +56,7 @@ struct State {
 #[derive(Clone)]
 pub struct Hid {
     state: Arc<Mutex<State>>,
-    _handles: Arc<(ApplicationHandle, AdvertisementHandle, AgentHandle)>,
+    _handles: Arc<(ApplicationHandle, AgentHandle)>,
 }
 
 fn read_value(value: Vec<u8>, encrypt: bool) -> CharacteristicRead {
@@ -233,18 +233,11 @@ impl Hid {
             .await
             .context("registering GATT application")?;
 
-        let adv = Advertisement {
-            advertisement_type: Type::Peripheral,
-            service_uuids: [HID_SERVICE].into_iter().collect(),
-            appearance: Some(APPEARANCE_HID),
-            discoverable: Some(true),
-            local_name: Some("iPhone Mirror".into()),
-            ..Default::default()
-        };
         let adv = adapter
-            .advertise(adv)
+            .advertise(advertisement())
             .await
             .context("starting LE advertising")?;
+        tokio::spawn(readvertise_on_power(adapter.clone(), adv));
 
         for (id, mut control) in reports {
             let state = state.clone();
@@ -313,7 +306,7 @@ impl Hid {
         Ok((
             Hid {
                 state,
-                _handles: Arc::new((app, adv, agent)),
+                _handles: Arc::new((app, agent)),
             },
             rx,
         ))
@@ -363,5 +356,39 @@ fn report_len(id: u8) -> usize {
         hid::MOUSE => 7,
         hid::ABS_MOUSE => 5,
         _ => 2,
+    }
+}
+
+fn advertisement() -> Advertisement {
+    Advertisement {
+        advertisement_type: Type::Peripheral,
+        service_uuids: [HID_SERVICE].into_iter().collect(),
+        appearance: Some(APPEARANCE_HID),
+        discoverable: Some(true),
+        local_name: Some("iPhone Mirror".into()),
+        ..Default::default()
+    }
+}
+
+/// After suspend/resume the adapter powers off and on; advertise again so bonded
+/// devices find the PC and reconnect by themselves.
+async fn readvertise_on_power(adapter: bluer::Adapter, mut handle: AdvertisementHandle) {
+    let Ok(mut events) = adapter.events().await else {
+        return;
+    };
+    while let Some(ev) = events.next().await {
+        if let bluer::AdapterEvent::PropertyChanged(bluer::AdapterProperty::Powered(true)) = ev {
+            drop(handle);
+            match adapter.advertise(advertisement()).await {
+                Ok(h) => {
+                    tracing::info!("adapter powered on again, advertising restarted");
+                    handle = h;
+                }
+                Err(e) => {
+                    tracing::error!("re-advertising failed: {e}");
+                    return;
+                }
+            }
+        }
     }
 }

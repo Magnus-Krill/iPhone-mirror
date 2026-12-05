@@ -277,7 +277,38 @@ fn run(rt: tokio::runtime::Runtime) -> Result<()> {
             tracing::error!("AirPlay receiver stopped: {e:#}");
         }
     });
-    let mut app = ui::App::new(cfg, shared);
+    let (hid, input) = match rt.block_on(bt::Hid::start(device_addresses(&cfg), false)) {
+        Ok((hid, mut events)) => {
+            let proxy = event_loop.create_proxy();
+            rt.spawn(async move {
+                while let Some(ev) = events.recv().await {
+                    let _ = proxy.send_event(ui::UserEvent::Hid(ev));
+                }
+            });
+            let shortcuts = cfg
+                .shortcuts
+                .iter()
+                .filter_map(|(k, v)| keymap::parse_combo(v).ok().map(|c| (k.clone(), c)))
+                .collect();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.spawn(control::pump(
+                Control::new(hid.clone()),
+                rx,
+                shortcuts,
+                cfg.pointer_gain,
+                cfg.absolute_pointer,
+            ));
+            (Some(hid), Some(tx))
+        }
+        Err(e) => {
+            tracing::error!("Bluetooth control unavailable: {e:#}");
+            (None, None)
+        }
+    };
+    if cfg.devices.is_empty() {
+        tracing::warn!("no paired devices; run `iphone-mirror pair` to enable control");
+    }
+    let mut app = ui::App::new(cfg, shared, hid, input);
     event_loop.run_app(&mut app)?;
     Ok(())
 }

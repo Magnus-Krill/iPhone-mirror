@@ -179,3 +179,111 @@ pub fn button_mask(name: &str) -> u8 {
         _ => button::LEFT,
     }
 }
+
+/// Input from the window, in event order.
+#[derive(Debug)]
+pub enum Input {
+    /// Relative motion in PC mouse counts, stamped when the window received it.
+    Motion {
+        dx: f64,
+        dy: f64,
+        at: std::time::Instant,
+    },
+    Button {
+        mask: u8,
+        down: bool,
+    },
+    /// Wheel ticks (positive = up/right).
+    Wheel {
+        v: i32,
+        h: i32,
+    },
+    Key {
+        usage: u8,
+        down: bool,
+    },
+    /// Run a shortcut from the config by action name.
+    Action(String),
+    /// Click at a normalized position (click-to-position mode).
+    PointAt {
+        x: f64,
+        y: f64,
+        mask: u8,
+    },
+    ReleaseAll,
+}
+
+/// Apply window input to the current HID target. Motion events that queue up while a
+/// report is in flight are merged, so the pointer never lags behind the mouse.
+pub async fn pump(
+    ctl: Control,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<Input>,
+    shortcuts: std::collections::HashMap<String, Combo>,
+    gain: f64,
+    absolute: bool,
+) {
+    let (mut fx, mut fy) = (0.0, 0.0);
+    let mut lat = Vec::new();
+    let mut next = None;
+    loop {
+        let Some(ev) = (match next.take() {
+            Some(e) => Some(e),
+            None => rx.recv().await,
+        }) else {
+            break;
+        };
+        match ev {
+            Input::Motion { mut dx, mut dy, at } => {
+                while let Ok(e) = rx.try_recv() {
+                    match e {
+                        Input::Motion { dx: x, dy: y, .. } => (dx, dy) = (dx + x, dy + y),
+                        other => {
+                            next = Some(other);
+                            break;
+                        }
+                    }
+                }
+                // Keep the fractional part so slow movements are not lost.
+                fx += dx * gain;
+                fy += dy * gain;
+                let (ix, iy) = (fx.trunc() as i32, fy.trunc() as i32);
+                fx -= f64::from(ix);
+                fy -= f64::from(iy);
+                if (ix, iy) != (0, 0) && ctl.mouse(ix, iy, 0, 0).await {
+                    lat.push(at.elapsed().as_secs_f64() * 1000.0);
+                    if lat.len() >= 500 {
+                        lat.sort_by(f64::total_cmp);
+                        tracing::info!(
+                            "input latency (event to BLE socket): median {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+                            lat[lat.len() / 2],
+                            lat[lat.len() * 95 / 100],
+                            lat[lat.len() - 1]
+                        );
+                        lat.clear();
+                    }
+                }
+            }
+            Input::Button { mask, down } => {
+                ctl.button(mask, down).await;
+            }
+            Input::Wheel { v, h } => {
+                ctl.mouse(0, 0, v, h).await;
+            }
+            Input::Key { usage, down } => {
+                ctl.key(usage, down).await;
+            }
+            Input::Action(name) => match shortcuts.get(&name) {
+                Some(c) => {
+                    ctl.combo(c).await;
+                }
+                None => tracing::warn!("no shortcut for action {name:?}"),
+            },
+            Input::PointAt { x, y, mask } => {
+                if absolute {
+                    ctl.abs_click(x, y, mask).await;
+                }
+            }
+            Input::ReleaseAll => ctl.release_all().await,
+        }
+    }
+}
