@@ -1,0 +1,23 @@
+[package]
+name = "iphone-mirror"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "AirPlay mirroring receiver with Bluetooth HID control for iPhone and iPad"
+rust-version = "1.92"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "io-std"] }
+bluer = { version = "0.17", features = ["bluetoothd"] }
+winit = "0.30"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+rand = "0.10"
+futures = "0.3"
+
+
+[profile.release]
+lto = "thin"

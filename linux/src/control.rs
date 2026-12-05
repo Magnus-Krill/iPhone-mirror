@@ -1,0 +1,181 @@
+//! High-level input on top of the HID reports: clicks, scrolling, text, shortcuts,
+//! absolute positioning with the iOS quirks, and the relative homing fallback.
+
+use crate::bt::Hid;
+use crate::hid::{self, Keyboard, button};
+use crate::keymap::{self, Combo};
+use std::time::Duration;
+use tokio::sync::Mutex;
+use tokio::time::sleep;
+
+/// One input cycle on iOS; a press and release closer than this can be lost.
+const FRAME: Duration = Duration::from_millis(16);
+
+pub struct Control {
+    pub hid: Hid,
+    kb: Mutex<Keyboard>,
+    buttons: Mutex<u8>,
+}
+
+impl Control {
+    pub fn new(hid: Hid) -> Self {
+        Self {
+            hid,
+            kb: Mutex::new(Keyboard::default()),
+            buttons: Mutex::new(0),
+        }
+    }
+
+    pub async fn key(&self, usage: u8, down: bool) -> bool {
+        let report = {
+            let mut kb = self.kb.lock().await;
+            if down {
+                kb.press(usage)
+            } else {
+                kb.release(usage)
+            }
+            kb.report()
+        };
+        self.hid.send(hid::KEYBOARD, &report).await
+    }
+
+    /// Release every key and button, e.g. when capture ends or the target changes.
+    pub async fn release_all(&self) {
+        *self.kb.lock().await = Keyboard::default();
+        *self.buttons.lock().await = 0;
+        self.hid.send(hid::KEYBOARD, &[0; 8]).await;
+        self.hid.send(hid::MOUSE, &hid::mouse(0, 0, 0, 0, 0)).await;
+        self.hid.send(hid::CONSUMER, &[0, 0]).await;
+    }
+
+    pub async fn mouse(&self, dx: i32, dy: i32, wheel: i32, pan: i32) -> bool {
+        let b = *self.buttons.lock().await;
+        self.hid
+            .send(hid::MOUSE, &hid::mouse(b, dx, dy, wheel, pan))
+            .await
+    }
+
+    pub async fn button(&self, mask: u8, down: bool) -> bool {
+        let b = {
+            let mut b = self.buttons.lock().await;
+            if down {
+                *b |= mask
+            } else {
+                *b &= !mask
+            }
+            *b
+        };
+        self.hid.send(hid::MOUSE, &hid::mouse(b, 0, 0, 0, 0)).await
+    }
+
+    pub async fn click(&self, mask: u8) -> bool {
+        let ok = self.button(mask, true).await;
+        sleep(FRAME).await;
+        self.button(mask, false).await && ok
+    }
+
+    /// Move the pointer to a normalized screen position with the absolute report.
+    /// iOS may drop the first absolute sample after relative motion, so a nudged sample goes first.
+    pub async fn abs_move(&self, x: f64, y: f64) -> bool {
+        let nudge = if x > 0.5 { -0.01 } else { 0.01 };
+        self.hid
+            .send(hid::ABS_MOUSE, &hid::abs_mouse(0, x + nudge, y))
+            .await;
+        sleep(FRAME).await;
+        self.hid
+            .send(hid::ABS_MOUSE, &hid::abs_mouse(0, x, y))
+            .await
+    }
+
+    pub async fn abs_click(&self, x: f64, y: f64, mask: u8) -> bool {
+        let ok = self.abs_move(x, y).await;
+        self.hid
+            .send(hid::ABS_MOUSE, &hid::abs_mouse(mask, x, y))
+            .await;
+        sleep(FRAME).await;
+        self.hid
+            .send(hid::ABS_MOUSE, &hid::abs_mouse(0, x, y))
+            .await
+            && ok
+    }
+
+    /// Relative fallback: slam the pointer into the top-left corner, then move by
+    /// `gain` HID counts per screen point. `x`/`y` are in device points.
+    pub async fn home_and_move(&self, x: f64, y: f64, gain: f64) -> bool {
+        for _ in 0..4 {
+            self.mouse(-2000, -2000, 0, 0).await;
+        }
+        sleep(FRAME).await;
+        let (mut tx, mut ty) = ((x * gain).round() as i32, (y * gain).round() as i32);
+        // ponytail: fixed 127-count steps, iOS pointer acceleration makes big jumps nonlinear
+        while tx != 0 || ty != 0 {
+            let (sx, sy) = (tx.clamp(-127, 127), ty.clamp(-127, 127));
+            if !self.mouse(sx, sy, 0, 0).await {
+                return false;
+            }
+            tx -= sx;
+            ty -= sy;
+            sleep(Duration::from_millis(4)).await;
+        }
+        true
+    }
+
+    pub async fn combo(&self, c: &Combo) -> bool {
+        let mut ok = true;
+        if c.globe {
+            ok &= self
+                .hid
+                .send(hid::CONSUMER, &hid::consumer(hid::GLOBE))
+                .await;
+        }
+        if let Some(u) = c.consumer {
+            ok &= self.hid.send(hid::CONSUMER, &hid::consumer(u)).await;
+        }
+        let mut kb = Keyboard::default();
+        kb.modifiers = c.modifiers;
+        if c.modifiers != 0 {
+            ok &= self.hid.send(hid::KEYBOARD, &kb.report()).await;
+        }
+        for &k in &c.keys {
+            kb.press(k);
+        }
+        if !c.keys.is_empty() {
+            ok &= self.hid.send(hid::KEYBOARD, &kb.report()).await;
+        }
+        sleep(FRAME * 3).await;
+        if c.modifiers != 0 || !c.keys.is_empty() {
+            self.hid.send(hid::KEYBOARD, &[0; 8]).await;
+        }
+        if c.globe || c.consumer.is_some() {
+            self.hid.send(hid::CONSUMER, &[0, 0]).await;
+        }
+        *self.kb.lock().await = Keyboard::default();
+        ok
+    }
+
+    /// Type text by German-layout keystrokes. Returns the characters that have no key.
+    pub async fn type_text(&self, text: &str) -> String {
+        let mut skipped = String::new();
+        for ch in text.chars() {
+            let Some((usage, mods)) = keymap::german_char(ch) else {
+                skipped.push(ch);
+                continue;
+            };
+            self.hid
+                .send(hid::KEYBOARD, &[mods, 0, usage, 0, 0, 0, 0, 0])
+                .await;
+            sleep(Duration::from_millis(8)).await;
+            self.hid.send(hid::KEYBOARD, &[0; 8]).await;
+            sleep(Duration::from_millis(8)).await;
+        }
+        skipped
+    }
+}
+
+pub fn button_mask(name: &str) -> u8 {
+    match name {
+        "right" => button::RIGHT,
+        "middle" => button::MIDDLE,
+        _ => button::LEFT,
+    }
+}
