@@ -24,6 +24,11 @@ aes = "0.9"
 ctr = "0.10"
 sha2 = "0.11"
 plist = "1"
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+wgpu = "31"
+pollster = "0.4"
 
 [build-dependencies]
 cc = "1"

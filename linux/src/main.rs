@@ -6,6 +6,9 @@ mod config;
 mod control;
 mod hid;
 mod keymap;
+mod media;
+mod render;
+mod ui;
 
 use anyhow::{Result, bail};
 use bluer::Address;
@@ -30,6 +33,7 @@ fn main() -> Result<()> {
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "run".into());
     let rt = tokio::runtime::Runtime::new()?;
     match cmd.as_str() {
+        "run" => run(rt),
         "pair" => rt.block_on(pair()),
         "hid" => rt.block_on(hid_console()),
         "dump" => rt.block_on(dump(
@@ -246,4 +250,34 @@ async fn dump(dir: std::path::PathBuf) -> Result<()> {
         r = airplay::serve(cfg.airplay_settings(), cfg.seed(), tx) => r,
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
+}
+
+/// Mirror window: AirPlay receiver + GStreamer + winit on the main thread.
+fn run(rt: tokio::runtime::Runtime) -> Result<()> {
+    gstreamer::init()?;
+    let cfg = Config::load()?;
+    let event_loop = ui::event_loop()?;
+    let proxy = event_loop.create_proxy();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let shared = std::sync::Arc::new(media::Shared::default());
+    {
+        let shared = shared.clone();
+        std::thread::Builder::new()
+            .name("media".into())
+            .spawn(move || {
+                media::run(rx, shared, move |ev| {
+                    let _ = proxy.send_event(ui::UserEvent::Media(ev));
+                })
+            })?;
+    }
+    let settings = cfg.airplay_settings();
+    let seed = cfg.seed();
+    rt.spawn(async move {
+        if let Err(e) = airplay::serve(settings, seed, tx).await {
+            tracing::error!("AirPlay receiver stopped: {e:#}");
+        }
+    });
+    let mut app = ui::App::new(cfg, shared);
+    event_loop.run_app(&mut app)?;
+    Ok(())
 }

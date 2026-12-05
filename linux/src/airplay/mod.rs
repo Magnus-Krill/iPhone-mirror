@@ -37,8 +37,12 @@ pub enum Media {
     },
     /// One Annex-B access unit.
     Video(Vec<u8>),
-    /// One AAC-ELD frame.
+    /// Audio codec type from SETUP: 4 = AAC-LC, 8 = AAC-ELD (mirroring).
+    AudioFormat(u64),
+    /// One AAC frame.
     Audio(Vec<u8>),
+    /// AirPlay volume in dB (-144 = muted, 0 = full).
+    Volume(f64),
     Paused,
     Stopped,
 }
@@ -217,6 +221,15 @@ impl Conn {
                 ..Default::default()
             },
             ("TEARDOWN", _) => return Ok(self.teardown(req)),
+            ("SET_PARAMETER", _) if req.body.starts_with(b"volume:") => {
+                let db = std::str::from_utf8(&req.body[7..])
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok());
+                if let Some(db) = db {
+                    let _ = self.shared.tx.send(Media::Volume(db));
+                }
+                Response::default()
+            }
             ("GET_PARAMETER" | "SET_PARAMETER" | "FLUSH", _)
             | ("POST", "/feedback" | "/audioMode") => Response::default(),
             _ => {
@@ -390,6 +403,11 @@ impl Conn {
                         self.claim_mirror(task);
                     }
                     96 if self.shared.settings.audio => {
+                        let ct = s
+                            .get("ct")
+                            .and_then(Value::as_unsigned_integer)
+                            .unwrap_or(8);
+                        let _ = self.shared.tx.send(Media::AudioFormat(ct));
                         let data = UdpSocket::bind(("0.0.0.0", 0)).await?;
                         let control = UdpSocket::bind(("0.0.0.0", 0)).await?;
                         r.insert("dataPort".into(), int(data.local_addr()?.port().into()));
