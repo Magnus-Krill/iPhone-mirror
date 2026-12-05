@@ -41,6 +41,12 @@ pub struct App {
     captured: bool,
     modifiers: ModifiersState,
     scroll: (f64, f64),
+    /// Click-to-position mode instead of capture mode.
+    point_mode: bool,
+    /// Last cursor position over the window, physical pixels.
+    cursor: Option<(f64, f64)>,
+    /// Hardware model of the mirroring client, e.g. iPhone14,5.
+    model: String,
 }
 
 fn modifier_bits(m: ModifiersState) -> u8 {
@@ -99,6 +105,9 @@ impl App {
             captured: false,
             modifiers: ModifiersState::empty(),
             scroll: (0.0, 0.0),
+            point_mode: false,
+            cursor: None,
+            model: String::new(),
         }
     }
 
@@ -170,7 +179,14 @@ impl App {
             Some(name) => name.clone(),
             None => format!("choose \"{}\" under Screen Mirroring", self.cfg.name),
         };
-        w.set_title(&format!("iPhone Mirror - {screen} - input: {input}"));
+        let mode = if self.point_mode {
+            "click to position"
+        } else {
+            "capture"
+        };
+        w.set_title(&format!(
+            "iPhone Mirror - {screen} - input: {input} ({mode})"
+        ));
         let hint = if self.captured {
             format!("{input}  |  {} releases the mouse", self.cfg.release_key)
         } else {
@@ -216,6 +232,12 @@ impl App {
     fn run_action(&mut self, action: &str) {
         match action {
             "next_device" => self.next_device(),
+            "toggle_mode" => {
+                self.release();
+                self.send(Input::ReleaseAll);
+                self.point_mode = !self.point_mode;
+                self.refresh();
+            }
             _ => self.send(Input::Action(action.into())),
         }
     }
@@ -239,8 +261,45 @@ impl App {
             }
         }
         // iOS repeats held keys itself.
-        if self.captured && !repeat {
+        if (self.captured || self.point_mode) && !repeat {
             self.send(Input::Key { usage, down });
+        }
+    }
+
+    /// Cursor position as a fraction of the shown video, if the cursor is over it.
+    fn normalized(&self) -> Option<(f64, f64)> {
+        let r = self.renderer.as_ref()?;
+        r.video_size()?;
+        let (cx, cy) = self.cursor?;
+        let [x0, y0, x1, y1] = r.video_rect().map(f64::from);
+        let (x, y) = ((cx - x0) / (x1 - x0), (cy - y0) / (y1 - y0));
+        ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some((x, y))
+    }
+
+    fn point_click(&mut self, b: MouseButton, down: bool) {
+        let mask = match b {
+            MouseButton::Left => button::LEFT,
+            MouseButton::Right => button::RIGHT,
+            MouseButton::Middle => button::MIDDLE,
+            _ => return,
+        };
+        if self.cfg.absolute_pointer {
+            if down && let Some((x, y)) = self.normalized() {
+                self.send(Input::Hover { x, y });
+            }
+            self.send(Input::Button { mask, down });
+        } else if down && let Some((x, y)) = self.normalized() {
+            let video = self
+                .renderer
+                .as_ref()
+                .and_then(Renderer::video_size)
+                .unwrap_or((1, 2));
+            self.send(Input::PointAt {
+                x,
+                y,
+                points: screen_points(&self.model, video),
+                mask,
+            });
         }
     }
 
@@ -298,6 +357,21 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(false) => self.release(),
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Some((position.x, position.y));
+                if self.point_mode
+                    && self.cfg.absolute_pointer
+                    && let Some((x, y)) = self.normalized()
+                {
+                    self.send(Input::Hover { x, y });
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                if self.point_mode {
+                    self.send(Input::ReleaseAll);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     self.key(code, event.state, event.repeat);
@@ -307,6 +381,10 @@ impl ApplicationHandler<UserEvent> for App {
                 state, button: b, ..
             } => {
                 let down = state == ElementState::Pressed;
+                if self.point_mode {
+                    self.point_click(b, down);
+                    return;
+                }
                 if !self.captured {
                     if down && b == MouseButton::Left {
                         self.capture();
@@ -321,7 +399,7 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 self.send(Input::Button { mask, down });
             }
-            WindowEvent::MouseWheel { delta, .. } if self.captured => {
+            WindowEvent::MouseWheel { delta, .. } if self.captured || self.point_mode => {
                 let (h, v) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y)),
                     MouseScrollDelta::PixelDelta(p) => {
@@ -367,7 +445,8 @@ impl ApplicationHandler<UserEvent> for App {
                     r.upload(&f);
                 }
             }
-            UserEvent::Media(MediaEvent::Session { name, .. }) => {
+            UserEvent::Media(MediaEvent::Session { name, model }) => {
+                self.model = model;
                 self.client = Some(name);
                 if let Some(a) = self.mirroring_device() {
                     self.set_target(Some(a));
@@ -436,5 +515,20 @@ mod tests {
             None
         );
         assert_eq!(find_binding(&b, modifier::CTRL | modifier::ALT, 0x0C), None);
+    }
+}
+
+/// Screen size in points for the homing fallback, oriented like the video.
+fn screen_points(model: &str, video: (u32, u32)) -> (f64, f64) {
+    let portrait = match model {
+        "iPhone14,5" => (390.0, 844.0),             // iPhone 13
+        "iPad15,7" | "iPad15,8" => (820.0, 1180.0), // iPad (A16)
+        m if m.starts_with("iPad") => (820.0, 1180.0),
+        _ => (390.0, 844.0),
+    };
+    if video.0 > video.1 {
+        (portrait.1, portrait.0)
+    } else {
+        portrait
     }
 }

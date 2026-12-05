@@ -69,7 +69,7 @@ async fn pair() -> Result<()> {
                     let address = address.to_string();
                     if !cfg.devices.iter().any(|d| d.address == address) {
                         println!("paired {name} ({address}), saved to {}", config::path().display());
-                        cfg.devices.push(config::Device { address, name, pointer_gain: None });
+                        cfg.devices.push(config::Device { address, name,  });
                         cfg.save()?;
                     }
                 }
@@ -149,7 +149,7 @@ async fn hid_console() -> Result<()> {
                 ))
                 .await
             }
-            "abs" => ctl.abs_move(num(0), num(1)).await,
+            "abs" => ctl.hover(num(0), num(1)).await,
             "absclick" => ctl.abs_click(num(0), num(1), hid::button::LEFT).await,
             "home" => ctl.home_and_move(num(0), num(1), num(2)).await,
             "type" => {
@@ -296,7 +296,6 @@ fn run(rt: tokio::runtime::Runtime) -> Result<()> {
                 rx,
                 shortcuts,
                 cfg.pointer_gain,
-                cfg.absolute_pointer,
             ));
             (Some(hid), Some(tx))
         }

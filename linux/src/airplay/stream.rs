@@ -121,12 +121,7 @@ pub async fn mirror(listener: TcpListener, aeskey: [u8; 16], stream_id: u64, tx:
                             h,
                             if hevc { "H.265" } else { "H.264" }
                         );
-                        let _ = tx.send(Media::VideoFormat {
-                            hevc,
-                            params,
-                            width: w,
-                            height: h,
-                        });
+                        let _ = tx.send(Media::VideoFormat { hevc, params });
                     }
                     None if payload.is_empty() => {
                         tracing::error!(

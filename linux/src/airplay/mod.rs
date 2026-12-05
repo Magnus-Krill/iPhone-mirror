@@ -32,8 +32,6 @@ pub enum Media {
     VideoFormat {
         hevc: bool,
         params: Vec<u8>,
-        width: u32,
-        height: u32,
     },
     /// One Annex-B access unit.
     Video(Vec<u8>),

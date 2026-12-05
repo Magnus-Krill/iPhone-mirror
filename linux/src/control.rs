@@ -15,6 +15,8 @@ pub struct Control {
     pub hid: Hid,
     kb: Mutex<Keyboard>,
     buttons: Mutex<u8>,
+    /// Last absolute position; None after relative motion.
+    abs: Mutex<Option<(f64, f64)>>,
 }
 
 impl Control {
@@ -23,6 +25,7 @@ impl Control {
             hid,
             kb: Mutex::new(Keyboard::default()),
             buttons: Mutex::new(0),
+            abs: Mutex::new(None),
         }
     }
 
@@ -49,6 +52,9 @@ impl Control {
     }
 
     pub async fn mouse(&self, dx: i32, dy: i32, wheel: i32, pan: i32) -> bool {
+        if (dx, dy) != (0, 0) {
+            *self.abs.lock().await = None;
+        }
         let b = *self.buttons.lock().await;
         self.hid
             .send(hid::MOUSE, &hid::mouse(b, dx, dy, wheel, pan))
@@ -65,7 +71,14 @@ impl Control {
             }
             *b
         };
-        self.hid.send(hid::MOUSE, &hid::mouse(b, 0, 0, 0, 0)).await
+        match *self.abs.lock().await {
+            Some((x, y)) => {
+                self.hid
+                    .send(hid::ABS_MOUSE, &hid::abs_mouse(b, x, y))
+                    .await
+            }
+            None => self.hid.send(hid::MOUSE, &hid::mouse(b, 0, 0, 0, 0)).await,
+        }
     }
 
     pub async fn click(&self, mask: u8) -> bool {
@@ -74,29 +87,26 @@ impl Control {
         self.button(mask, false).await && ok
     }
 
-    /// Move the pointer to a normalized screen position with the absolute report.
-    /// iOS may drop the first absolute sample after relative motion, so a nudged sample goes first.
-    pub async fn abs_move(&self, x: f64, y: f64) -> bool {
-        let nudge = if x > 0.5 { -0.01 } else { 0.01 };
+    /// Put the pointer at a normalized screen position (0..1) with the absolute report.
+    /// iOS can ignore the first absolute sample after relative motion, so a nudged one goes first.
+    pub async fn hover(&self, x: f64, y: f64) -> bool {
+        let b = *self.buttons.lock().await;
+        if self.abs.lock().await.replace((x, y)).is_none() {
+            let nudge = if x > 0.5 { -0.01 } else { 0.01 };
+            self.hid
+                .send(hid::ABS_MOUSE, &hid::abs_mouse(b, x + nudge, y))
+                .await;
+            sleep(FRAME).await;
+        }
         self.hid
-            .send(hid::ABS_MOUSE, &hid::abs_mouse(0, x + nudge, y))
-            .await;
-        sleep(FRAME).await;
-        self.hid
-            .send(hid::ABS_MOUSE, &hid::abs_mouse(0, x, y))
+            .send(hid::ABS_MOUSE, &hid::abs_mouse(b, x, y))
             .await
     }
 
     pub async fn abs_click(&self, x: f64, y: f64, mask: u8) -> bool {
-        let ok = self.abs_move(x, y).await;
-        self.hid
-            .send(hid::ABS_MOUSE, &hid::abs_mouse(mask, x, y))
-            .await;
+        self.hover(x, y).await;
         sleep(FRAME).await;
-        self.hid
-            .send(hid::ABS_MOUSE, &hid::abs_mouse(0, x, y))
-            .await
-            && ok
+        self.click(mask).await
     }
 
     /// Relative fallback: slam the pointer into the top-left corner, then move by
@@ -204,10 +214,17 @@ pub enum Input {
     },
     /// Run a shortcut from the config by action name.
     Action(String),
-    /// Click at a normalized position (click-to-position mode).
+    /// Pointer over the video at a normalized position (click-to-position mode, absolute pointer).
+    Hover {
+        x: f64,
+        y: f64,
+    },
+    /// Click at a normalized position without the absolute pointer: home the cursor, then
+    /// move relatively. `points` is the device screen size in points.
     PointAt {
         x: f64,
         y: f64,
+        points: (f64, f64),
         mask: u8,
     },
     ReleaseAll,
@@ -220,7 +237,6 @@ pub async fn pump(
     mut rx: tokio::sync::mpsc::UnboundedReceiver<Input>,
     shortcuts: std::collections::HashMap<String, Combo>,
     gain: f64,
-    absolute: bool,
 ) {
     let (mut fx, mut fy) = (0.0, 0.0);
     let mut lat = Vec::new();
@@ -278,9 +294,21 @@ pub async fn pump(
                 }
                 None => tracing::warn!("no shortcut for action {name:?}"),
             },
-            Input::PointAt { x, y, mask } => {
-                if absolute {
-                    ctl.abs_click(x, y, mask).await;
+            Input::Hover { mut x, mut y } => {
+                while let Ok(e) = rx.try_recv() {
+                    match e {
+                        Input::Hover { x: nx, y: ny } => (x, y) = (nx, ny),
+                        other => {
+                            next = Some(other);
+                            break;
+                        }
+                    }
+                }
+                ctl.hover(x, y).await;
+            }
+            Input::PointAt { x, y, points, mask } => {
+                if ctl.home_and_move(x * points.0, y * points.1, gain).await {
+                    ctl.click(mask).await;
                 }
             }
             Input::ReleaseAll => ctl.release_all().await,

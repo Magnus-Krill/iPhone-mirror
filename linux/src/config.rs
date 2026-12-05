@@ -41,9 +41,6 @@ pub struct Device {
     pub address: String,
     /// Bluetooth name; also matched against the AirPlay client name.
     pub name: String,
-    /// Per-device pointer gain override for the relative fallback.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pointer_gain: Option<f64>,
 }
 
 fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
