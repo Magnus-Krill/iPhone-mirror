@@ -241,13 +241,10 @@ pub async fn pump(
     let (mut fx, mut fy) = (0.0, 0.0);
     let mut lat = Vec::new();
     let mut next = None;
-    loop {
-        let Some(ev) = (match next.take() {
-            Some(e) => Some(e),
-            None => rx.recv().await,
-        }) else {
-            break;
-        };
+    while let Some(ev) = match next.take() {
+        Some(e) => Some(e),
+        None => rx.recv().await,
+    } {
         match ev {
             Input::Motion { mut dx, mut dy, at } => {
                 while let Ok(e) = rx.try_recv() {

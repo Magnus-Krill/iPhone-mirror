@@ -142,8 +142,8 @@ pub async fn mirror(listener: TcpListener, aeskey: [u8; 16], stream_id: u64, tx:
 pub fn cbc_decrypt(key: &[u8; 16], iv: &[u8; 16], data: &mut [u8]) {
     let cipher = Aes128::new_from_slice(key).unwrap();
     let mut prev = *iv;
-    for chunk in data.chunks_exact_mut(16) {
-        let ct: [u8; 16] = chunk.try_into().unwrap();
+    for chunk in data.as_chunks_mut::<16>().0 {
+        let ct = *chunk;
         let mut block = aes::Block::from(ct);
         cipher.decrypt_block(&mut block);
         for (i, b) in chunk.iter_mut().enumerate() {
@@ -265,8 +265,8 @@ mod tests {
         let c = Aes128::new_from_slice(&key).unwrap();
         let mut data = plain.clone();
         let mut prev = iv;
-        for chunk in data[..32].chunks_exact_mut(16) {
-            let mut b = aes::Block::from(<[u8; 16]>::try_from(&*chunk).unwrap());
+        for chunk in data[..32].as_chunks_mut::<16>().0 {
+            let mut b = aes::Block::from(*chunk);
             for i in 0..16 {
                 b[i] ^= prev[i];
             }

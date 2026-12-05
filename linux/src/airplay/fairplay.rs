@@ -68,7 +68,7 @@ mod tests {
     /// Known-answer vectors from upstream (openairplay and doubletake recordings).
     #[test]
     fn vectors() {
-        let json = include_str!("fairplay_vectors.json");
+        let json = include_str!("../../../tests/fairplay_vectors.json");
         let strings: Vec<&str> = json.split('"').skip(1).step_by(2).collect();
         assert_eq!(strings.len() % 3, 0);
         for v in strings.chunks(3) {

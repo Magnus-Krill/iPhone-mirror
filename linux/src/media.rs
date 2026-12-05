@@ -211,10 +211,10 @@ pub fn run(
                 }
             }
             Media::AudioFormat(ct) => {
-                if ct != audio_ct {
-                    if let Some(a) = audio.take() {
-                        stop(&a.0);
-                    }
+                if ct != audio_ct
+                    && let Some(a) = audio.take()
+                {
+                    stop(&a.0);
                 }
                 audio_ct = ct;
             }

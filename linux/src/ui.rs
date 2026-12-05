@@ -22,6 +22,8 @@ use winit::window::{CursorGrabMode, Window, WindowId, WindowLevel};
 
 /// Pixels of touchpad scrolling per wheel tick.
 const PIXELS_PER_TICK: f64 = 40.0;
+/// Height of the window-move strip at the top, logical pixels.
+const DRAG_STRIP: f64 = 28.0;
 
 pub enum UserEvent {
     Media(MediaEvent),
@@ -303,9 +305,45 @@ impl App {
         }
     }
 
+    /// Top strip (logical px) that moves the frameless window instead of capturing.
+    fn in_drag_strip(&self) -> bool {
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        self.cursor.is_some_and(|(_, y)| y < DRAG_STRIP * scale)
+    }
+
+    /// Device screen corner radius in window pixels.
+    fn corner_radius(&self) -> f32 {
+        let Some(w) = &self.window else { return 0.0 };
+        let size = w.inner_size();
+        // Corner radius relative to the long side: iPhone 13 47pt/844pt, iPad (A16) 18pt/1180pt.
+        let ratio = if self.model.starts_with("iPad") {
+            0.0153
+        } else {
+            0.056
+        };
+        size.width.max(size.height) as f32 * ratio
+    }
+
+    /// Keep the long side and match the video aspect, so rotation turns the window.
+    fn fit_window(&self, vw: u32, vh: u32) {
+        let Some(w) = &self.window else { return };
+        let size = w.inner_size();
+        let long = f64::from(size.width.max(size.height));
+        let (vw, vh) = (f64::from(vw), f64::from(vh));
+        let (nw, nh) = if vw >= vh {
+            (long, long * vh / vw)
+        } else {
+            (long * vw / vh, long)
+        };
+        let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(
+            nw.round() as u32,
+            nh.round() as u32,
+        ));
+    }
+
     fn look(&self) -> Look {
         Look {
-            radius: 0.0,
+            radius: self.corner_radius(),
             border: if self.captured { 3.0 } else { 0.0 },
             border_color: [0.05, 0.45, 1.0],
         }
@@ -320,11 +358,24 @@ impl ApplicationHandler<UserEvent> for App {
         let attrs = Window::default_attributes()
             .with_title("iPhone Mirror")
             .with_inner_size(LogicalSize::new(400.0, 860.0))
+            .with_decorations(false)
+            .with_transparent(true)
             .with_window_level(if self.cfg.always_on_top {
                 WindowLevel::AlwaysOnTop
             } else {
                 WindowLevel::Normal
             });
+        // Stable app id / WM_CLASS so a KWin window rule can match the window.
+        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+            attrs,
+            "iphone-mirror",
+            "iphone-mirror",
+        );
+        let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(
+            attrs,
+            "iphone-mirror",
+            "iphone-mirror",
+        );
         let window = Arc::new(el.create_window(attrs).expect("creating window"));
         match Renderer::new(window.clone()) {
             Ok(r) => self.renderer = Some(r),
@@ -381,6 +432,12 @@ impl ApplicationHandler<UserEvent> for App {
                 state, button: b, ..
             } => {
                 let down = state == ElementState::Pressed;
+                if !self.captured && down && b == MouseButton::Left && self.in_drag_strip() {
+                    if let Some(w) = &self.window {
+                        let _ = w.drag_window();
+                    }
+                    return;
+                }
                 if self.point_mode {
                     self.point_click(b, down);
                     return;
@@ -437,12 +494,17 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Media(MediaEvent::Frame) => {
+                let mut fit = None;
                 let frame = self.shared.frame.lock().unwrap().take();
                 if let (Some(f), Some(r)) = (frame, &mut self.renderer) {
                     if r.video_size() != Some((f.width, f.height)) {
                         tracing::info!("showing {}x{} video", f.width, f.height);
+                        fit = Some((f.width, f.height));
                     }
                     r.upload(&f);
+                }
+                if let Some((w, h)) = fit {
+                    self.fit_window(w, h);
                 }
             }
             UserEvent::Media(MediaEvent::Session { name, model }) => {
@@ -495,6 +557,17 @@ pub fn event_loop() -> anyhow::Result<EventLoop<UserEvent>> {
     Ok(EventLoop::<UserEvent>::with_user_event().build()?)
 }
 
+/// Screen size in points for the homing fallback, oriented like the video:
+/// iPad (A16) is 820x1180, iPhone 13 is 390x844.
+fn screen_points(model: &str, video: (u32, u32)) -> (f64, f64) {
+    let (w, h) = if model.starts_with("iPad") {
+        (820.0, 1180.0)
+    } else {
+        (390.0, 844.0)
+    };
+    if video.0 > video.1 { (h, w) } else { (w, h) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,20 +588,5 @@ mod tests {
             None
         );
         assert_eq!(find_binding(&b, modifier::CTRL | modifier::ALT, 0x0C), None);
-    }
-}
-
-/// Screen size in points for the homing fallback, oriented like the video.
-fn screen_points(model: &str, video: (u32, u32)) -> (f64, f64) {
-    let portrait = match model {
-        "iPhone14,5" => (390.0, 844.0),             // iPhone 13
-        "iPad15,7" | "iPad15,8" => (820.0, 1180.0), // iPad (A16)
-        m if m.starts_with("iPad") => (820.0, 1180.0),
-        _ => (390.0, 844.0),
-    };
-    if video.0 > video.1 {
-        (portrait.1, portrait.0)
-    } else {
-        portrait
     }
 }

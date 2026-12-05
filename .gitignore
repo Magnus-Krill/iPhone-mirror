@@ -1,20 +1,11 @@
-# Python
+# Python (tools/fake_iphone.py)
 __pycache__/
 *.py[cod]
-
-# Virtual environments
 venv/
 .venv/
 
-# Build output
-build/
-dist/
-
 # Logs
 *.log
-
-# Sideloaded WebDriverAgent builds
-*.ipa
 
 # Editors
 .idea/
