@@ -256,11 +256,30 @@ impl Conn {
         let peer = self.peer.map_or("?".into(), |p| p.ip().to_string());
         tracing::warn!("AirPlay PIN for {peer}: {pin}");
         // Best effort: the window is not open before mirroring starts.
+        #[cfg(target_os = "linux")]
         if let Ok(mut child) = std::process::Command::new("notify-send")
             .args(["-a", "iPhone Mirror", "AirPlay PIN", &pin])
             .spawn()
         {
             std::thread::spawn(move || child.wait());
+        }
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+            };
+            let text = windows::core::HSTRING::from(format!("AirPlay PIN: {pin}"));
+            std::thread::spawn(move || {
+                // SAFETY: a modal message box without an owner window, on its own thread.
+                unsafe {
+                    MessageBoxW(
+                        None,
+                        &text,
+                        windows::core::w!("iPhone Mirror"),
+                        MB_OK | MB_TOPMOST | MB_SETFOREGROUND,
+                    )
+                }
+            });
         }
         *self.shared.pin.lock().unwrap() = Some(pin);
     }

@@ -1,5 +1,6 @@
 //! Mirror window (winit + wgpu) with KVM-style input capture.
 
+use crate::bt::Address;
 use crate::bt::{self, Hid};
 use crate::config::Config;
 use crate::control::Input;
@@ -7,7 +8,6 @@ use crate::hid::{button, modifier};
 use crate::keymap::{self, Combo};
 use crate::media::{self, Event as MediaEvent};
 use crate::render::{Look, Renderer};
-use bluer::Address;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc::UnboundedSender;
@@ -380,13 +380,13 @@ impl App {
                 WindowLevel::Normal
             });
         // Stable app id / WM_CLASS so a KWin window rule can match the window.
-        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(
-            attrs,
-            "iphone-mirror",
-            "iphone-mirror",
-        );
+        #[cfg(target_os = "linux")]
         let attrs = winit::platform::x11::WindowAttributesExtX11::with_name(
-            attrs,
+            winit::platform::wayland::WindowAttributesExtWayland::with_name(
+                attrs,
+                "iphone-mirror",
+                "iphone-mirror",
+            ),
             "iphone-mirror",
             "iphone-mirror",
         );

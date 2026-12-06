@@ -8,7 +8,6 @@ rust-version = "1.92"
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "io-std"] }
-bluer = { version = "0.17", features = ["bluetoothd"] }
 winit = "0.30"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
@@ -16,7 +15,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 rand = "0.10"
-futures = "0.3"
 mdns-sd = "0.22"
 ed25519-dalek = "3"
 x25519-dalek = "3"
@@ -32,6 +30,22 @@ pollster = "0.4"
 aes-gcm = "0.11"
 sha1 = "0.11"
 num-bigint = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer = { version = "0.17", features = ["bluetoothd"] }
+futures = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 cc = "1"

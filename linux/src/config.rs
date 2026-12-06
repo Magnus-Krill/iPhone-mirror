@@ -1,4 +1,5 @@
-//! TOML config in $XDG_CONFIG_HOME/iphone-mirror/config.toml.
+//! TOML config in $XDG_CONFIG_HOME/iphone-mirror/config.toml, or %APPDATA%\iphone-mirror on
+//! Windows.
 
 use anyhow::{Context, Result};
 use rand::RngExt;
@@ -45,9 +46,7 @@ fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            name: std::fs::read_to_string("/etc/hostname")
-                .map(|s| s.trim().to_string())
-                .unwrap_or_else(|_| "Linux PC".into()),
+            name: hostname().unwrap_or_else(|| "PC".into()),
             width: 1920,
             height: 1080,
             fps: 60,
@@ -92,7 +91,19 @@ impl Default for Config {
     }
 }
 
+/// The computer's name, as the network knows it.
+pub fn hostname() -> Option<String> {
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").ok();
+    #[cfg(not(windows))]
+    let name = std::fs::read_to_string("/etc/hostname").ok();
+    name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 pub fn path() -> PathBuf {
+    #[cfg(windows)]
+    let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
+    #[cfg(not(windows))]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {

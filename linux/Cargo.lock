@@ -1296,6 +1296,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wgpu",
+ "windows",
  "winit",
  "x25519-dalek",
 ]

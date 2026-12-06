@@ -95,6 +95,11 @@ virtual cursor on the PC and sends absolute positions too.
   is mirroring.
 - **Keyboard:** HID usages come from the physical key position (scancode), so the layout set
   on the device decides which character appears. Set the device to German.
+- **Windows:** `src/bt/mod.rs` keeps the device bookkeeping; `bt/bluez.rs` (bluer) and
+  `bt/winrt.rs` (`GattServiceProvider`) serve the HID service. Windows lets apps publish HID
+  0x1812 (the windows-ble-hid project drives iOS this way), pairs by itself, and cannot set
+  the GAP appearance. The BlueZ re-registration workaround and the battery service are not
+  ported. The Windows build compiles but is untested.
 
 ## Credits
 

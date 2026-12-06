@@ -1,12 +1,13 @@
-# iphone-mirror for Linux
+# iphone-mirror
 
-`iphone-mirror` shows an iPhone or iPad screen on a Linux PC and lets you control the
-device with the PC's mouse and keyboard. Nothing is installed on the device:
+`iphone-mirror` shows an iPhone or iPad screen on a Linux or Windows PC and lets you control
+the device with the PC's mouse and keyboard. Nothing is installed on the device:
 
 - **Mirroring** uses the device's built-in AirPlay Screen Mirroring. The PC acts as an
   AirPlay receiver.
 - **Control** uses Bluetooth. The PC pretends to be a Bluetooth LE mouse and keyboard
-  (HID over GATT through BlueZ), so iOS shows its own pointer and accepts key presses.
+  (HID over GATT through BlueZ, or the WinRT Bluetooth API on Windows), so iOS shows its
+  own pointer and accepts key presses.
 
 No WebDriverAgent, no USB cable, no Developer Mode, no signing.
 
@@ -14,6 +15,70 @@ Tested on an iPhone 13 (iOS 27) and an iPad (A16) (iPadOS 26); [TESTING.md](TEST
 lists what was checked. Other devices with iOS/iPadOS 26 or later should behave the same.
 The program tells iPhone and iPad apart by their Bluetooth device class and adapts
 scrolling to each.
+
+## Quick install
+
+Paste one command. It downloads `iphone-mirror`, installs everything it needs, builds it,
+and asks whether it should start automatically.
+
+**Linux** (Arch, CachyOS, Debian, Ubuntu, Fedora), in a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Magnus-Krill/iphone-mirror-windows/main/tools/install.sh | bash
+```
+
+**Windows** (untested), in PowerShell. Allow the admin prompts, then open a new PowerShell
+window:
+
+```powershell
+irm https://raw.githubusercontent.com/Magnus-Krill/iphone-mirror-windows/main/tools/install.ps1 | iex
+```
+
+## Quick setup
+
+The short version. Each step links to the details further down.
+
+### Linux
+
+1. Run the Linux command from [Quick install](#quick-install). It asks for your password.
+   From a clone, run `tools/install.sh` instead. By hand: [Install dependencies](#install-dependencies)
+   and [Build](#build).
+2. If you use a firewall, allow your home network ([Firewall](#firewall)).
+3. Pair the device: run `iphone-mirror pair`, then on the device open **Settings >
+   Bluetooth** and tap the PC. Press Ctrl+C when the terminal prints `paired`.
+4. Set up the device once (see [Device setup](#device-setup)).
+5. Run `iphone-mirror`, then on the device open **Control Center > Screen Mirroring** and
+   pick the PC.
+
+### Windows (untested)
+
+You need Windows 10 version 2004 or later and a Bluetooth adapter that can act as an LE
+peripheral (most Intel adapters can, some cheap dongles cannot).
+
+1. Run the Windows command from [Quick install](#quick-install), then open a new PowerShell
+   window. From a clone, run `powershell -ExecutionPolicy Bypass -File tools\install.ps1`
+   instead.
+2. Pair the device: run `iphone-mirror pair`, then on the device open **Settings >
+   Bluetooth** and tap the PC. Allow the pairing if Windows asks. Allow `iphone-mirror` on
+   private networks when Windows Firewall asks.
+3. Set up the device once (see [Device setup](#device-setup)).
+4. Run `iphone-mirror`, then on the device open **Control Center > Screen Mirroring** and
+   pick the PC.
+
+More in [Windows notes](#windows-notes).
+
+### Device setup
+
+Do this once on each iPhone or iPad:
+
+1. **Settings > Accessibility > Touch > AssistiveTouch**: turn it on, and turn off
+   **Perform Touch Gestures** and **Dwell Control**.
+2. **Settings > General > Keyboard > Hardware Keyboard**: pick **German** (shows only while
+   `iphone-mirror` runs).
+3. Optional: assign mouse buttons 3 to 5 to App Switcher, Control Center and Notification
+   Center ([Turn on AssistiveTouch](#2-turn-on-assistivetouch)).
+
+On the iPhone, drag with the right mouse button; the left button taps.
 
 ## Install dependencies
 
@@ -66,6 +131,20 @@ systemctl --user enable --now iphone-mirror
 ```
 
 Logs: `journalctl --user -u iphone-mirror -f`. Stop it: `systemctl --user stop iphone-mirror`.
+
+## Windows notes
+
+The Windows build compiles but has not run on a Windows PC yet. Setup is in
+[Quick setup](#windows-untested).
+
+- If the log says creating the HID GATT service failed, the Bluetooth adapter cannot act as
+  an LE peripheral.
+- The device lists the PC under its computer name. Windows pairs by itself;
+  `iphone-mirror pair` only advertises.
+- The AirPlay PIN appears in a message box.
+- The config is `%APPDATA%\iphone-mirror\config.toml`.
+- The install script can add autostart. By hand, put a shortcut to
+  `%USERPROFILE%\.cargo\bin\iphone-mirror.exe` into the folder that `shell:startup` opens.
 
 ## BlueZ setup
 
@@ -259,7 +338,7 @@ its Bluetooth services again whenever a device drops, which makes the device sub
 created on first start. Example:
 
 ```toml
-name = "Linux PC"          # shown under Screen Mirroring
+name = "My PC"             # shown under Screen Mirroring
 width = 1920               # display size offered to the device
 height = 1080
 fps = 60

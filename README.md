@@ -1,14 +1,37 @@
-# iPhone Mirror for Linux
+# iPhone Mirror
 
-This branch (`linux-rust`) is a Linux port of
-[0xCodez/iphone-mirror-windows](https://github.com/0xCodez/iphone-mirror-windows), written in
-Rust. It mirrors an iPhone or iPad over AirPlay and controls it through an emulated Bluetooth
-mouse and keyboard, with nothing installed on the device.
+Mirror an iPhone or iPad to a PC over AirPlay and control it through an emulated Bluetooth
+mouse and keyboard, with nothing installed on the device. Written in Rust, started as a port
+of [0xCodez/iphone-mirror-windows](https://github.com/0xCodez/iphone-mirror-windows).
 
-Everything lives in [linux/](linux/README.md). The Windows app and its WebDriverAgent/USB
-control are on the `main` branch.
+It runs on Linux and Windows from the same code. Windows support is new and not yet tested
+on real hardware.
 
-- [linux/README.md](linux/README.md): install, setup, usage
+## Quick install
+
+Paste one command. It downloads `iphone-mirror`, installs everything it needs, builds it,
+and asks whether it should start automatically.
+
+**Linux** (Arch, CachyOS, Debian, Ubuntu, Fedora), in a terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Magnus-Krill/iphone-mirror-windows/main/tools/install.sh | bash
+```
+
+**Windows** (untested), in PowerShell. Allow the admin prompts, then open a new PowerShell
+window:
+
+```powershell
+irm https://raw.githubusercontent.com/Magnus-Krill/iphone-mirror-windows/main/tools/install.ps1 | iex
+```
+
+Then pair your device and set it up: [Quick setup](linux/README.md#quick-setup).
+
+## Documentation
+
+Everything lives in [linux/](linux/README.md):
+
+- [linux/README.md](linux/README.md): setup for Linux and Windows, details and usage
 - [linux/PORTING.md](linux/PORTING.md): research and design decisions
 - [linux/TESTING.md](linux/TESTING.md): manual test checklist per device
 

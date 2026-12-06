@@ -83,12 +83,7 @@ pub struct Advertiser {
 impl Advertiser {
     pub fn start(name: &str, device_id: &str, pk: &str, port: u16, hevc: bool) -> Result<Self> {
         let daemon = ServiceDaemon::new()?;
-        let host = format!(
-            "{}.local.",
-            std::fs::read_to_string("/etc/hostname")
-                .unwrap_or_default()
-                .trim()
-        );
+        let host = format!("{}.local.", crate::config::hostname().unwrap_or_default());
         let raop_name = format!("{}@{name}", device_id.replace(':', "").to_uppercase());
         for (ty, instance, txt) in [
             (
