@@ -137,8 +137,9 @@ but needs AssistiveTouch for the button shortcuts below.
 
 1. **Settings > Accessibility > Touch > AssistiveTouch**: turn it on. Further down, make
    sure **Dwell Control** is off: it clicks wherever the pointer rests.
-   On the iPad, also turn off **Perform Touch Gestures**: with it on, a held drag plays back
-   only on release, so pages and sliders do not follow the mouse.
+   Also turn off **Perform Touch Gestures**: with it on, iOS ignores the mouse wheel in most
+   apps and plays a held drag back only on release. With it off, held drags follow the mouse
+   live. On the iPhone drag with the right button: its left button then only taps.
 2. In the same screen, under **Pointer Devices**, open **Devices**: the PC is listed while
    `iphone-mirror` runs. Set **Tracking Speed** to taste.
 3. iOS has no keyboard shortcut for App Switcher, Control Center and Notification Center,
@@ -202,8 +203,8 @@ The window has the device's shape, has no title bar and stays on top (on X11; se
 | Mouse on the PC | On the device |
 |---|---|
 | Left click | Click/tap |
-| Right click | Secondary click (context menu) |
-| Wheel, touchpad scroll | Scroll. iPhone: each notch is a short drag that moves about a quarter screen. iPad: the native wheel |
+| Right click | Secondary click (context menu); hold and move to drag on the iPhone |
+| Wheel, touchpad scroll | Scroll (needs Perform Touch Gestures off) |
 | Middle click | Button 3 (App Switcher once assigned) |
 
 ### Key bindings
@@ -340,10 +341,6 @@ cd linux && cargo test
 - **Resizing** the frameless window needs the compositor's shortcut (KDE: Meta+right-drag).
 - **Rounded corners** need a compositor that supports transparent windows; otherwise the
   corners are black.
-- **Scrolling on the iPhone** is a short drag from the pointer, because iOS ignores the
-  mouse wheel in system apps such as Settings (TikTok reads it, most of iOS does not). iOS
-  adds a short glide after each notch, and over a slider the drag moves the slider instead.
-  The iPad reads the real wheel everywhere, so it gets the wheel.
 - **Globe (fn) shortcuts** do not work on the iPad: it types the letter instead. That is
   why App Switcher, Control Center and Notification Center use mouse buttons.
 - **One mirroring session at a time.** A second device that starts mirroring replaces the

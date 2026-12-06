@@ -1,9 +1,9 @@
 //! High-level input on top of the HID reports: pointer, clicks, scrolling, text, shortcuts.
 //!
-//! iOS (AssistiveTouch) ignores mouse buttons outside the absolute report and scrolls system
-//! lists only by touch, so everything goes through the absolute report: the pointer sits exactly
-//! where the PC says, clicks land there, and scrolling is a short drag like a finger swipe.
-//! iPads are the exception for scrolling: they read the native wheel everywhere.
+//! iOS (AssistiveTouch) ignores mouse buttons outside the absolute report, so the pointer and
+//! clicks go through it: the pointer sits exactly where the PC says and clicks land there.
+//! Scrolling uses the wheel on the relative report, which iOS reads everywhere once
+//! AssistiveTouch "Perform Touch Gestures" is off.
 
 use crate::bt::Hid;
 use crate::hid::{self, Keyboard, button};
@@ -14,10 +14,15 @@ use tokio::time::sleep;
 
 /// One input cycle on iOS; a press and release closer than this can be lost.
 const FRAME: Duration = Duration::from_millis(16);
-/// Drag distance per wheel tick, as a fraction of the screen height.
+/// Drag distance per wheel tick while a button is held, as a fraction of the screen.
 const SCROLL_STEP: f64 = 0.05;
-/// Moves per scroll drag, 32 ms apart.
+/// Moves per held scroll drag, 32 ms apart.
 const DRAG_STEPS: u32 = 3;
+/// Buttons that hold a finger down: the left one, and on the iPhone the right one, which drags
+/// there while the left one only taps (with Perform Touch Gestures off).
+const TOUCH: u8 = button::LEFT | button::RIGHT;
+/// Wheel reports per PC notch on the iPhone: fewer than 3 in a row scroll nothing at all.
+const IPHONE_BURST: i32 = 4;
 
 pub struct Control {
     pub hid: Hid,
@@ -26,7 +31,7 @@ pub struct Control {
     /// Last absolute position; None until the pointer was placed.
     abs: Mutex<Option<(f64, f64)>>,
     /// How far wheel scrolling moved the held finger away from the PC pointer; added to every
-    /// position until the left button is released, so the next mouse move does not undo it.
+    /// position until the finger is lifted, so the next mouse move does not undo it.
     shift: Mutex<(f64, f64)>,
 }
 
@@ -83,7 +88,7 @@ impl Control {
             }
             *b
         };
-        if b & button::LEFT == 0 {
+        if b & TOUCH == 0 {
             *self.shift.lock().await = (0.0, 0.0);
         }
         let pos = *self.abs.lock().await;
@@ -123,14 +128,21 @@ impl Control {
         self.click(mask).await
     }
 
-    /// Native wheel on the relative report. iPadOS ignores values other than ±1, so each notch
-    /// is its own report. It scrolls naturally, so the vertical sign flips to match the drag;
-    /// AC Pan already does.
+    /// Native wheel on the relative report. iOS ignores values other than ±1, so each notch
+    /// is its own report. It scrolls naturally, so the vertical sign flips to match the PC;
+    /// AC Pan already does. The iPhone scrolls by wheel speed and ignores reports more than
+    /// ~100 ms apart, so there each PC notch becomes a burst of reports.
     async fn wheel(&self, v: i32, h: i32) -> bool {
+        let burst = if self.hid.target_is_tablet() {
+            1
+        } else {
+            IPHONE_BURST
+        };
         let mut ok = true;
-        for i in 0..v.abs().max(h.abs()) {
+        // At most half a second of reports, so a fast spin cannot queue up lag.
+        for i in 0..(v.abs().max(h.abs()) * burst).min(32) {
             let notch = |n: i32| {
-                if i < n.abs() {
+                if i < n.abs() * burst {
                     n.signum() as i8 as u8
                 } else {
                     0
@@ -145,40 +157,32 @@ impl Control {
         ok
     }
 
-    /// Scroll by dragging from the pointer: wheel up (`v > 0`) pulls the content down, then the
-    /// pointer returns. iOS adds a short glide, so one notch moves about a quarter screen and
-    /// settles within half a second. Shorter or slower drags stop dead but move unreliably,
-    /// because iOS eats the first ~10 pt as touch slop. With the left button already held the
-    /// finger stays down and keeps the offset. iPads get the native wheel instead, except while
-    /// the left button is held: a wheel event ends the touch there.
+    /// Scroll with the native wheel. A wheel event ends a held touch, so with a button held
+    /// the finger is dragged instead (wheel up pulls the content down) and keeps the
+    /// offset until release.
     pub async fn scroll(&self, v: i32, h: i32) -> bool {
         let held = *self.buttons.lock().await;
-        if self.hid.target_is_tablet() && held & button::LEFT == 0 {
+        if held & TOUCH == 0 {
             return self.wheel(v, h).await;
         }
         let Some((x, y)) = *self.abs.lock().await else {
             return false;
         };
-        let b = held | button::LEFT;
         let step = |n: i32| (f64::from(n) * SCROLL_STEP).clamp(-0.3, 0.3);
         let (tx, ty) = ((x + step(h)).clamp(0.0, 1.0), (y + step(v)).clamp(0.0, 1.0));
-        let mut ok = self.abs_report(b, x, y).await;
+        let mut ok = true;
         // Two connection intervals apart, so BLE never delivers two moves at once (a fake flick).
         for i in 1..=DRAG_STEPS {
             sleep(FRAME * 2).await;
             let t = f64::from(i) / f64::from(DRAG_STEPS);
-            ok &= self.abs_report(b, x + (tx - x) * t, y + (ty - y) * t).await;
+            ok &= self
+                .abs_report(held, x + (tx - x) * t, y + (ty - y) * t)
+                .await;
         }
-        if held & button::LEFT != 0 {
-            let mut s = self.shift.lock().await;
-            (s.0, s.1) = (s.0 + tx - x, s.1 + ty - y);
-            *self.abs.lock().await = Some((tx, ty));
-            return ok;
-        }
-        sleep(FRAME * 2).await;
-        ok &= self.abs_report(b & !button::LEFT, tx, ty).await;
-        sleep(FRAME).await;
-        self.abs_report(b & !button::LEFT, x, y).await && ok
+        let mut s = self.shift.lock().await;
+        (s.0, s.1) = (s.0 + tx - x, s.1 + ty - y);
+        *self.abs.lock().await = Some((tx, ty));
+        ok
     }
 
     pub async fn combo(&self, c: &Combo) -> bool {

@@ -70,12 +70,14 @@ Quirks reported by that project, applied here:
   (16 ms) between down and up.
 - AssistiveTouch does not reliably honour the wheel on the absolute collection.
 
-**Decision:** all pointer input uses the absolute mouse (report 3). Tested on iOS 27, buttons
-on the relative mouse (report 2) are ignored, and Settings ignores the wheel on both reports
-(TikTok reads it), so on the iPhone a wheel notch becomes a short drag that works everywhere.
-On iPadOS 26 the relative wheel scrolls everywhere (one ±1 report per notch), so
-devices with Bluetooth class "computer" get that instead. Capture mode moves a virtual
-cursor on the PC and sends absolute positions too.
+**Decision:** the pointer and clicks use the absolute mouse (report 3), because iOS 27
+ignores buttons on the relative mouse (report 2). Scrolling uses the wheel on report 2,
+which iOS reads everywhere once AssistiveTouch "Perform Touch Gestures" is off (with it on,
+Settings ignores it). iOS reads only ±1 per report. iPadOS scrolls a step per report; the
+iPhone scrolls by wheel speed and ignores reports more than about 100 ms apart, so devices
+that are not Bluetooth class "computer" get four reports per notch. With that setting off
+the iPhone taps with the left button and drags with the right one. Capture mode moves a
+virtual cursor on the PC and sends absolute positions too.
 
 ## 4. Other decisions
 

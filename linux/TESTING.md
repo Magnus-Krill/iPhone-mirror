@@ -22,21 +22,25 @@ iPadOS 26.1** (native pointer, AssistiveTouch for the button shortcuts).
 | BLE report delivery (`btmon`): 13 ms mean, no queue at 8 ms pacing | ✓ |
 
 The iPhone 13 column was checked live on 2026-12-05 by watching the mirrored screen. iOS
-ignores buttons on the relative mouse report and the wheel on both mouse reports in Settings
-(TikTok reads the relative wheel), so all pointer input uses the absolute report and the
-wheel becomes a drag. Drags tried for one notch: below about 5% of the screen iOS eats the
-move as touch slop and the list barely moves; at 5% in 96 ms it moves about a quarter screen
-including a short glide. Holding still or easing out before the release does not stop the
-glide, because AssistiveTouch passes the drag speed on.
+ignores buttons on the relative mouse report, so the pointer and clicks use the absolute
+report. With AssistiveTouch "Perform Touch Gestures" on, Settings ignores the mouse
+wheel (TikTok reads it) and a drag scrolls with a short glide. On 2026-12-06 it was checked
+again with that option off: the wheel on the relative report scrolls everywhere, but only
+when reports arrive fast. Two reports in a row scroll nothing, single reports more than
+about 100 ms apart never do, and four in a row 16 ms apart move about 12% of the screen, so
+each PC notch sends four. With the option off a held left button does not drag, but the
+right button does (sliders and home screen pages follow it live), and a right click opens
+the context menu. Guessing a drag from a held left press turned clicks made while the
+mouse still moved into right clicks, so the iPhone drags with the right button.
 
 The iPad column was checked the same way on 2026-12-06, with AssistiveTouch on. The iPad
 is the opposite: the wheel on the relative report scrolls everywhere, with or without
 AssistiveTouch. It reads only ±1 per report (a single report of 4 does nothing) and
 scrolls naturally (+1 shows content further down). Held drags (home screen pages, sliders)
 follow the mouse only with AssistiveTouch "Perform Touch Gestures" off; with it on, iPadOS
-plays the drag back on release. The program picks the wheel for devices whose Bluetooth
-class is "computer" (iPad `0x6a0110`, iPhone `0x7a020c`). The iPad also requires AirPlay
-PIN pairing when it is managed.
+plays the drag back on release. The program sends one report per notch to devices whose
+Bluetooth class is "computer" (iPad `0x6a0110`, iPhone `0x7a020c`). The iPad also requires
+AirPlay PIN pairing when it is managed.
 
 ## Per-device checks
 
@@ -47,8 +51,8 @@ PIN pairing when it is managed.
 | 3 | Pointer | `abs 0.5 0.5` puts the pointer in the center | ✓ | ✓ |
 | 4 | Click | `absclick 0.38 0.35` on an icon opens it | ✓ | ✓ |
 | 5 | Secondary click | `click right` on an icon opens the context menu | | ✓ |
-| 6 | Scroll | `abs 0.5 0.6`, then `scroll -1` in Settings scrolls about a quarter screen | ✓ (short glide; mouse wheel ignored in Settings, read by TikTok) | ✓ native wheel, 1 notch per report |
-| 7 | Drag | `drag 0.5 0.8 0.5 0.3` scrolls a list | ✓ | ✓ live, Perform Touch Gestures off |
+| 6 | Scroll | `abs 0.5 0.6`, then `scroll -1` in Settings scrolls the list | ✓ native wheel, 4 reports per notch | ✓ native wheel, 1 report per notch |
+| 7 | Drag | `drag 0.5 0.8 0.5 0.3` scrolls a list | ✓ live with the right button (home pages, sliders) | ✓ live, Perform Touch Gestures off |
 | 8 | Text, German layout | `type Grüße äöü ß ÄÖÜ @€?` in Notes shows exactly that | ✓ | ✓ (in Spotlight) |
 | 9 | Click in place | `click` clicks where the pointer is | | |
 | 10 | Corner reach | `abs 0.02 0.98`, `abs 0.98 0.02` | | |

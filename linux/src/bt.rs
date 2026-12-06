@@ -203,7 +203,7 @@ impl Hid {
         s.names.get(&a).cloned().unwrap_or_else(|| a.to_string())
     }
 
-    /// Whether the target is an iPad, which scrolls by wheel rather than by drag.
+    /// Whether the target is an iPad, which scrolls a full step per wheel report.
     pub fn target_is_tablet(&self) -> bool {
         let s = self.state.lock().unwrap();
         s.target.is_some_and(|t| s.tablets.contains(&t))
