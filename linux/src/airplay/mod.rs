@@ -3,6 +3,7 @@
 mod fairplay;
 pub mod mdns;
 mod pairing;
+mod pin;
 mod rtsp;
 pub mod stream;
 
@@ -10,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 use fairplay::FairPlay;
 use pairing::Pairing;
+use pin::PinSetup;
 use plist::{Dictionary, Value};
 use rtsp::{Parse, Request, Response};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,6 +63,8 @@ struct Shared {
     tx: Sender<Media>,
     /// Connection id and stream tasks of the current mirroring session.
     owner: Mutex<Option<(u64, Vec<AbortHandle>)>>,
+    /// PIN shown for the latest pair-pin-start, entered on the client.
+    pin: Mutex<Option<String>>,
 }
 
 /// Run the receiver until the task is dropped. Returns after binding and advertising fails.
@@ -89,6 +93,7 @@ pub async fn serve(settings: Settings, seed: [u8; 32], tx: Sender<Media>) -> Res
         identity,
         tx,
         owner: Mutex::new(None),
+        pin: Mutex::new(None),
     });
     let ids = AtomicU64::new(1);
     loop {
@@ -126,6 +131,7 @@ struct Conn {
     shared: Arc<Shared>,
     peer: Option<std::net::SocketAddr>,
     pairing: Pairing,
+    pin_setup: Option<PinSetup>,
     fairplay: FairPlay,
     key: Option<([u8; 16], [u8; 16])>,
     tasks: Vec<AbortHandle>,
@@ -140,6 +146,7 @@ impl Conn {
             shared,
             peer,
             pairing,
+            pin_setup: None,
             fairplay: FairPlay::default(),
             key: None,
             tasks: Vec::new(),
@@ -189,6 +196,11 @@ impl Conn {
         let r = match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/info") => self.info(req),
             ("POST", "/pair-setup") => Response::with_body(self.pairing.setup(&req.body)?, BIN),
+            ("POST", "/pair-pin-start") => {
+                self.show_pin();
+                Response::default()
+            }
+            ("POST", "/pair-setup-pin") => self.pair_setup_pin(&req.body)?,
             ("POST", "/pair-verify") => {
                 let eph: [u8; 32] = rand::random();
                 Response::with_body(self.pairing.verify(&req.body, eph)?, BIN)
@@ -236,6 +248,62 @@ impl Conn {
             }
         };
         Ok((r, false))
+    }
+
+    /// Pick a fresh 4-digit PIN for the client to enter and show it on the PC.
+    fn show_pin(&self) {
+        let pin = format!("{:04}", rand::random::<u16>() % 10000);
+        let peer = self.peer.map_or("?".into(), |p| p.ip().to_string());
+        tracing::warn!("AirPlay PIN for {peer}: {pin}");
+        // Best effort: the window is not open before mirroring starts.
+        let _ = std::process::Command::new("notify-send")
+            .args(["-a", "iPhone Mirror", "AirPlay PIN", &pin])
+            .spawn();
+        *self.shared.pin.lock().unwrap() = Some(pin);
+    }
+
+    fn pair_setup_pin(&mut self, body: &[u8]) -> Result<Response> {
+        const PLIST: &str = "application/x-apple-binary-plist";
+        let d: Dictionary = plist::from_bytes(body)?;
+        let data = |k: &str| d.get(k).and_then(Value::as_data);
+        let mut out = Dictionary::new();
+        if let (Some("pin"), Some(user)) = (
+            d.get("method").and_then(Value::as_string),
+            d.get("user").and_then(Value::as_string),
+        ) {
+            let Some(pin) = self.shared.pin.lock().unwrap().clone() else {
+                bail!("pair-setup-pin without pair-pin-start");
+            };
+            let mut salt: [u8; 16] = rand::random();
+            salt[0] |= 1; // keep 16 significant bytes, like the client's big-number encoding
+            let setup = PinSetup::start(user, &pin, salt, rand::random());
+            out.insert("pk".into(), Value::Data(setup.public()));
+            out.insert("salt".into(), Value::Data(setup.salt().to_vec()));
+            self.pin_setup = Some(setup);
+        } else if let (Some(a), Some(proof), Some(setup)) =
+            (data("pk"), data("proof"), self.pin_setup.as_mut())
+        {
+            match setup.verify(a, proof) {
+                Ok(m2) => out.insert("proof".into(), Value::Data(m2.to_vec())),
+                Err(e) => {
+                    tracing::warn!("PIN pairing: {e}");
+                    self.pin_setup = None;
+                    return Ok(Response::status(470));
+                }
+            };
+        } else if let (Some(epk), Some(tag), Some(setup)) =
+            (data("epk"), data("authTag"), self.pin_setup.take())
+        {
+            let ours = self.shared.identity.verifying_key().to_bytes();
+            let (epk, tag) = setup.confirm(epk, tag, &ours)?;
+            out.insert("epk".into(), Value::Data(epk.to_vec()));
+            out.insert("authTag".into(), Value::Data(tag.to_vec()));
+            *self.shared.pin.lock().unwrap() = None;
+            tracing::info!("PIN pairing done");
+        } else {
+            bail!("unexpected pair-setup-pin request");
+        }
+        Ok(Response::with_body(bplist(out), PLIST))
     }
 
     fn info(&self, req: &Request) -> Response {

@@ -5,13 +5,13 @@ Run each check on both devices and fill in the result columns. Start the program
 (`iphone-mirror hid`) tests control without mirroring.
 
 Devices: **iPhone 13, iOS 27.0.1** (pointer via AssistiveTouch) and **iPad (A16),
-iPadOS 26.1** (native pointer).
+iPadOS 26.1** (native pointer, AssistiveTouch for the button shortcuts).
 
 ## What was verified without devices
 
 | Check | Result |
 |---|---|
-| Unit tests: pair-verify, FairPlay (21 recorded sessions), CBC, RTSP, codec config, HID reports, German keymap, hotkey matching | ✓ 18/18 |
+| Unit tests: pair-verify, AirPlay PIN pairing, FairPlay (21 recorded sessions), CBC, RTSP, codec config, HID reports, German keymap, hotkey matching | ✓ 19/19 |
 | Full session against `tools/fake_iphone.py`: `/info`, pair-setup, pair-verify, fp-setup, SETUP, decryption | ✓ |
 | Dumped stream decodes with ffprobe (120/120 frames) | ✓ |
 | Window decodes with VA-API (`vah264dec`, AMD RX 9060 XT) and shows 590x1280 video | ✓ |
@@ -29,32 +29,41 @@ move as touch slop and the list barely moves; at 5% in 96 ms it moves about a qu
 including a short glide. Holding still or easing out before the release does not stop the
 glide, because AssistiveTouch passes the drag speed on.
 
+The iPad column was checked the same way on 2026-12-06, with AssistiveTouch on. The iPad
+is the opposite: the wheel on the relative report scrolls everywhere, with or without
+AssistiveTouch. It reads only ±1 per report (a single report of 4 does nothing) and
+scrolls naturally (+1 shows content further down). Held drags (home screen pages, sliders)
+follow the mouse only with AssistiveTouch "Perform Touch Gestures" off; with it on, iPadOS
+plays the drag back on release. The program picks the wheel for devices whose Bluetooth
+class is "computer" (iPad `0x6a0110`, iPhone `0x7a020c`). The iPad also requires AirPlay
+PIN pairing when it is managed.
+
 ## Per-device checks
 
 | # | Check | How | iPhone 13 | iPad (A16) |
 |---|---|---|---|---|
-| 1 | Bluetooth pairing | `iphone-mirror pair`, tap the PC's Bluetooth name (printed by `pair`) in Settings > Bluetooth | ✓ | |
-| 2 | Device listed as connected | `iphone-mirror hid`, then `devices` | ✓ | |
-| 3 | Pointer | `abs 0.5 0.5` puts the pointer in the center | ✓ | |
-| 4 | Click | `absclick 0.38 0.35` on an icon opens it | ✓ | |
-| 5 | Secondary click | `click right` on an icon opens the context menu | | |
-| 6 | Scroll | `abs 0.5 0.6`, then `scroll -1` in Settings scrolls about a quarter screen | ✓ (short glide; mouse wheel ignored in Settings, read by TikTok) | |
-| 7 | Drag | `drag 0.5 0.8 0.5 0.3` scrolls a list | ✓ | |
-| 8 | Text, German layout | `type Grüße äöü ß ÄÖÜ @€?` in Notes shows exactly that | ✓ | |
+| 1 | Bluetooth pairing | `iphone-mirror pair`, tap the PC's Bluetooth name (printed by `pair`) in Settings > Bluetooth | ✓ | ✓ |
+| 2 | Device listed as connected | `iphone-mirror hid`, then `devices` | ✓ | ✓ |
+| 3 | Pointer | `abs 0.5 0.5` puts the pointer in the center | ✓ | ✓ |
+| 4 | Click | `absclick 0.38 0.35` on an icon opens it | ✓ | ✓ |
+| 5 | Secondary click | `click right` on an icon opens the context menu | | ✓ |
+| 6 | Scroll | `abs 0.5 0.6`, then `scroll -1` in Settings scrolls about a quarter screen | ✓ (short glide; mouse wheel ignored in Settings, read by TikTok) | ✓ native wheel, 1 notch per report |
+| 7 | Drag | `drag 0.5 0.8 0.5 0.3` scrolls a list | ✓ | ✓ live, Perform Touch Gestures off |
+| 8 | Text, German layout | `type Grüße äöü ß ÄÖÜ @€?` in Notes shows exactly that | ✓ | ✓ (in Spotlight) |
 | 9 | Click in place | `click` clicks where the pointer is | | |
 | 10 | Corner reach | `abs 0.02 0.98`, `abs 0.98 0.02` | | |
 | 11 | Esc goes home | press Esc in the window | | |
-| 12 | Home | `action home` | ✓ | |
-| 13 | App Switcher | assign button 3 in AssistiveTouch, then `action app_switcher` | ✓ button 3 (Globe+Up ✗) | |
-| 14 | Control Center | assign button 4, then `action control_center` | ✓ button 4 (Globe+C ✗) | |
-| 15 | Notification Center | assign button 5, then `action notification_center` | ✓ button 5 (Globe+N ✗) | |
-| 16 | Spotlight | `action spotlight` | ✓ | |
+| 12 | Home | `action home` | ✓ | ✓ |
+| 13 | App Switcher | assign button 3 in AssistiveTouch, then `action app_switcher` | ✓ button 3 (Globe+Up ✗) | ✓ button 3 |
+| 14 | Control Center | assign button 4, then `action control_center` | ✓ button 4 (Globe+C ✗) | ✓ button 4 |
+| 15 | Notification Center | assign button 5, then `action notification_center` | ✓ button 5 (Globe+N ✗) | ✓ button 5 |
+| 16 | Spotlight | `action spotlight` | ✓ | ✓ |
 | 17 | Lock | `action lock` | | |
 | 18 | Volume up/down | `action volume_up`, `action volume_down` | ✓ | |
 | 19 | Play/Pause | `action play_pause` with music playing | | |
 | 20 | Screenshot | `action screenshot` | | |
-| 21 | Mirroring starts | Control Center > Screen Mirroring > PC name; log shows codec and `video decoder:` | ✓ | |
-| 22 | Codec used | log line `video WxH H.264` or `H.265` | ✓ H.264 500x1080 | |
+| 21 | Mirroring starts | Control Center > Screen Mirroring > PC name; log shows codec and `video decoder:` | ✓ | ✓ after the AirPlay PIN |
+| 22 | Codec used | log line `video WxH H.264` or `H.265` | ✓ H.264 500x1080 | ✓ H.264 1554x1080 |
 | 23 | Sound | play a video on the device | | |
 | 24 | Rotation | rotate the device; the window turns | | |
 | 25 | Stop mirroring | stop from Control Center; the window clears (iOS 27 typeless TEARDOWN) | | |

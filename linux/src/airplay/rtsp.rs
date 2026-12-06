@@ -116,6 +116,7 @@ impl Response {
             200 => "OK",
             400 => "Bad Request",
             404 => "Not Found",
+            470 => "Connection Authorization Required",
             501 => "Not Implemented",
             _ => "Internal Server Error",
         };

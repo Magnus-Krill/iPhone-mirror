@@ -10,13 +10,10 @@ device with the PC's mouse and keyboard. Nothing is installed on the device:
 
 No WebDriverAgent, no USB cable, no Developer Mode, no signing.
 
-> [!WARNING]
-> This port has been tested against a simulated iPhone (`tools/fake_iphone.py`) and a
-> real BlueZ adapter, but **not yet on a real iPhone or iPad**. Use
-> [TESTING.md](TESTING.md) to check each feature on your devices.
-
-Target devices: iPhone 13 (iOS 27) and iPad (A16) (iPadOS 26). Other devices with
-iOS/iPadOS 26 or later should behave the same.
+Tested on an iPhone 13 (iOS 27) and an iPad (A16) (iPadOS 26); [TESTING.md](TESTING.md)
+lists what was checked. Other devices with iOS/iPadOS 26 or later should behave the same.
+The program tells iPhone and iPad apart by their Bluetooth device class and adapts
+scrolling to each.
 
 ## Install dependencies
 
@@ -133,19 +130,24 @@ BlueZ keeps the pairing; every paired device gets input. Keep the device's Bluet
 same as its device name (Settings > General > About > Name): input follows the mirroring
 device by matching that name.
 
-### 2. Turn on the pointer (iPhone only)
+### 2. Turn on AssistiveTouch
 
-The iPhone shows a mouse pointer only through AssistiveTouch:
+The iPhone shows a mouse pointer only through AssistiveTouch. The iPad shows one by itself,
+but needs AssistiveTouch for the button shortcuts below.
 
-1. **Settings > Accessibility > Touch > AssistiveTouch**: turn it on.
+1. **Settings > Accessibility > Touch > AssistiveTouch**: turn it on. Further down, make
+   sure **Dwell Control** is off: it clicks wherever the pointer rests.
+   On the iPad, also turn off **Perform Touch Gestures**: with it on, a held drag plays back
+   only on release, so pages and sliders do not follow the mouse.
 2. In the same screen, under **Pointer Devices**, open **Devices**: the PC is listed while
    `iphone-mirror` runs. Set **Tracking Speed** to taste.
-3. The iPhone has no keyboard shortcut for App Switcher, Control Center and Notification
-   Center, so those hotkeys click mouse buttons 3, 4 and 5. Assign them once:
+3. iOS has no keyboard shortcut for App Switcher, Control Center and Notification Center,
+   so those hotkeys click mouse buttons 3, 4 and 5. Assign them once:
    1. Under **Devices**, tap the PC, then **Customize Additional Buttons**.
    2. When iOS asks you to press a button, press the hotkey from the table below in the
-      mirror window. A row such as **Button 3** appears.
-   3. Tap the row, type the action into the search field, pick it and close the sheet.
+      mirror window. A row such as **Button 3** appears (the iPad opens its list directly).
+   3. Tap the row, pick the action (the iPhone has a search field, the iPad a long list to
+      scroll) and go back.
 
    | Press in the window | Row | Assign (German iOS) |
    |---|---|---|
@@ -156,7 +158,7 @@ The iPhone shows a mouse pointer only through AssistiveTouch:
    On German iOS the path is **Einstellungen > Bedienungshilfen > Tippen > AssistiveTouch >
    Zeigegeräte > Geräte > (PC) > Zusätzliche Tasten anpassen …**.
 
-The iPad shows a pointer by itself. Tracking speed is under **Settings > Accessibility >
+With AssistiveTouch off, the iPad's tracking speed is under **Settings > Accessibility >
 Pointer Control**.
 
 ### 3. Set the hardware keyboard layout to German
@@ -175,6 +177,8 @@ With German set, umlauts and `ß` come from the keys where a German keyboard has
    the background without a window.
 2. On the device open **Control Center > Screen Mirroring** and choose the PC's name. This
    is Screen Mirroring, not the AirPlay audio button in the media card.
+3. If the device asks for an AirPlay code (managed iPads require AirPlay pairing), the PC
+   shows a 4-digit code as a desktop notification and in the log. Enter it on the device.
 
 ## Using the window
 
@@ -199,7 +203,7 @@ The window has the device's shape, has no title bar and stays on top (on X11; se
 |---|---|
 | Left click | Click/tap |
 | Right click | Secondary click (context menu) |
-| Wheel, touchpad scroll | Scroll: each notch is a short drag that moves about a quarter screen |
+| Wheel, touchpad scroll | Scroll. iPhone: each notch is a short drag that moves about a quarter screen. iPad: the native wheel |
 | Middle click | Button 3 (App Switcher once assigned) |
 
 ### Key bindings
@@ -223,7 +227,7 @@ Default PC hotkeys (work in both modes while the window has focus):
 
 What each action sends to the device is set in `[shortcuts]`. Esc is bound to Home, so it
 does not reach apps; remove `esc = "home"` from `[bindings]` to send it. Tested on an
-iPhone 13 with iOS 27:
+iPhone 13 with iOS 27; Home, the three buttons and Spotlight also on the iPad:
 
 | Action | Sent to the device |
 |---|---|
@@ -313,7 +317,6 @@ cd linux && cargo test
 
 ## Known limitations
 
-- **iPad not verified yet.** The iPhone 13 checks are in [TESTING.md](TESTING.md).
 - **Wayland and always on top.** Wayland has no protocol for staying on top, so
   `always_on_top` only works on X11. On KDE Plasma add a window rule: System Settings >
   Window Management > Window Rules > Add New, set **Window class** to `iphone-mirror`
@@ -337,9 +340,12 @@ cd linux && cargo test
 - **Resizing** the frameless window needs the compositor's shortcut (KDE: Meta+right-drag).
 - **Rounded corners** need a compositor that supports transparent windows; otherwise the
   corners are black.
-- **Scrolling** is a short drag from the pointer, because iOS ignores the mouse wheel in
-  system apps such as Settings (TikTok reads it, most of iOS does not). iOS adds a short
-  glide after each notch, and over a slider the drag moves the slider instead.
+- **Scrolling on the iPhone** is a short drag from the pointer, because iOS ignores the
+  mouse wheel in system apps such as Settings (TikTok reads it, most of iOS does not). iOS
+  adds a short glide after each notch, and over a slider the drag moves the slider instead.
+  The iPad reads the real wheel everywhere, so it gets the wheel.
+- **Globe (fn) shortcuts** do not work on the iPad: it types the letter instead. That is
+  why App Switcher, Control Center and Notification Center use mouse buttons.
 - **One mirroring session at a time.** A second device that starts mirroring replaces the
   first.
 - **No tray icon.** Use the hotkeys and the window title.

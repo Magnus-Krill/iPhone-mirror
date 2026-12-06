@@ -16,7 +16,7 @@ use bluer::gatt::local::{
 };
 use bluer::{Address, Uuid};
 use futures::StreamExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -53,6 +53,7 @@ struct State {
     target: Option<Address>,
     /// Bluetooth names of the devices that subscribed.
     names: HashMap<Address, String>,
+    tablets: HashSet<Address>,
     pairing: bool,
     /// Bumped on every GATT re-registration, so sockets closed by it trigger no new one.
     generation: u64,
@@ -200,6 +201,12 @@ impl Hid {
     pub fn device_name(&self, a: Address) -> String {
         let s = self.state.lock().unwrap();
         s.names.get(&a).cloned().unwrap_or_else(|| a.to_string())
+    }
+
+    /// Whether the target is an iPad, which scrolls by wheel rather than by drag.
+    pub fn target_is_tablet(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        s.target.is_some_and(|t| s.tablets.contains(&t))
     }
 
     /// Devices with an open keyboard notify socket.
@@ -404,13 +411,22 @@ impl Gatt {
                 tracing::warn!("ignoring HID subscription from unpaired device {addr}");
                 continue;
             }
-            let name = match adapter.device(addr) {
-                Ok(d) => d.alias().await.unwrap_or_default(),
-                Err(_) => String::new(),
+            let (name, tablet) = match adapter.device(addr) {
+                Ok(d) => {
+                    let name = d.alias().await.unwrap_or_default();
+                    // iPads report major device class 1 (computer), iPhones 2 (phone).
+                    let class = d.class().await.ok().flatten().unwrap_or(0);
+                    let tablet = (class >> 8) & 0x1F == 1 || name.contains("iPad");
+                    (name, tablet)
+                }
+                Err(_) => (String::new(), false),
             };
             let new = {
                 let mut s = state.lock().unwrap();
                 s.writers.insert((addr, id), writer.clone());
+                if tablet {
+                    s.tablets.insert(addr);
+                }
                 s.names.insert(addr, name.clone()).is_none()
             };
             if new && pairing {

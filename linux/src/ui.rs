@@ -321,7 +321,7 @@ impl App {
     }
 
     /// Keep the long side and match the video aspect, so rotation turns the window.
-    fn fit_window(&self, vw: u32, vh: u32) {
+    fn fit_window(&mut self, vw: u32, vh: u32) {
         let Some(w) = &self.window else { return };
         let size = w.inner_size();
         let long = f64::from(size.width.max(size.height));
@@ -331,10 +331,16 @@ impl App {
         } else {
             (long * vw / vh, long)
         };
-        let _ = w.request_inner_size(winit::dpi::PhysicalSize::new(
+        // Wayland applies the size at once and sends no Resized event for it, so the surface
+        // would keep the old size and the compositor would stretch it.
+        if let Some(size) = w.request_inner_size(winit::dpi::PhysicalSize::new(
             nw.round() as u32,
             nh.round() as u32,
-        ));
+        )) && let Some(r) = &mut self.renderer
+        {
+            r.resize(size.width, size.height);
+            w.request_redraw();
+        }
     }
 
     fn look(&self) -> Look {

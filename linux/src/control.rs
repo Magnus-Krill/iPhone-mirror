@@ -3,6 +3,7 @@
 //! iOS (AssistiveTouch) ignores mouse buttons outside the absolute report and scrolls system
 //! lists only by touch, so everything goes through the absolute report: the pointer sits exactly
 //! where the PC says, clicks land there, and scrolling is a short drag like a finger swipe.
+//! iPads are the exception for scrolling: they read the native wheel everywhere.
 
 use crate::bt::Hid;
 use crate::hid::{self, Keyboard, button};
@@ -24,6 +25,9 @@ pub struct Control {
     buttons: Mutex<u8>,
     /// Last absolute position; None until the pointer was placed.
     abs: Mutex<Option<(f64, f64)>>,
+    /// How far wheel scrolling moved the held finger away from the PC pointer; added to every
+    /// position until the left button is released, so the next mouse move does not undo it.
+    shift: Mutex<(f64, f64)>,
 }
 
 impl Control {
@@ -33,6 +37,7 @@ impl Control {
             kb: Mutex::new(Keyboard::default()),
             buttons: Mutex::new(0),
             abs: Mutex::new(None),
+            shift: Mutex::new((0.0, 0.0)),
         }
     }
 
@@ -59,6 +64,7 @@ impl Control {
     pub async fn release_all(&self) {
         *self.kb.lock().await = Keyboard::default();
         *self.buttons.lock().await = 0;
+        *self.shift.lock().await = (0.0, 0.0);
         self.hid.send(hid::KEYBOARD, &[0; 8]).await;
         self.hid.send(hid::CONSUMER, &[0, 0]).await;
         if let Some((x, y)) = *self.abs.lock().await {
@@ -77,6 +83,9 @@ impl Control {
             }
             *b
         };
+        if b & button::LEFT == 0 {
+            *self.shift.lock().await = (0.0, 0.0);
+        }
         let pos = *self.abs.lock().await;
         let (x, y) = match pos {
             Some(p) => p,
@@ -98,6 +107,8 @@ impl Control {
     /// absolute sample after connecting, so a nudged one goes first.
     pub async fn hover(&self, x: f64, y: f64) -> bool {
         let b = *self.buttons.lock().await;
+        let (dx, dy) = *self.shift.lock().await;
+        let (x, y) = ((x + dx).clamp(0.0, 1.0), (y + dy).clamp(0.0, 1.0));
         if self.abs.lock().await.replace((x, y)).is_none() {
             let nudge = if x > 0.5 { -0.01 } else { 0.01 };
             self.abs_report(b, x + nudge, y).await;
@@ -112,15 +123,43 @@ impl Control {
         self.click(mask).await
     }
 
+    /// Native wheel on the relative report. iPadOS ignores values other than ±1, so each notch
+    /// is its own report. It scrolls naturally, so the vertical sign flips to match the drag;
+    /// AC Pan already does.
+    async fn wheel(&self, v: i32, h: i32) -> bool {
+        let mut ok = true;
+        for i in 0..v.abs().max(h.abs()) {
+            let notch = |n: i32| {
+                if i < n.abs() {
+                    n.signum() as i8 as u8
+                } else {
+                    0
+                }
+            };
+            ok &= self
+                .hid
+                .send(hid::MOUSE, &[0, 0, 0, 0, 0, notch(-v), notch(h)])
+                .await;
+            sleep(FRAME).await;
+        }
+        ok
+    }
+
     /// Scroll by dragging from the pointer: wheel up (`v > 0`) pulls the content down, then the
     /// pointer returns. iOS adds a short glide, so one notch moves about a quarter screen and
     /// settles within half a second. Shorter or slower drags stop dead but move unreliably,
-    /// because iOS eats the first ~10 pt as touch slop.
+    /// because iOS eats the first ~10 pt as touch slop. With the left button already held the
+    /// finger stays down and keeps the offset. iPads get the native wheel instead, except while
+    /// the left button is held: a wheel event ends the touch there.
     pub async fn scroll(&self, v: i32, h: i32) -> bool {
+        let held = *self.buttons.lock().await;
+        if self.hid.target_is_tablet() && held & button::LEFT == 0 {
+            return self.wheel(v, h).await;
+        }
         let Some((x, y)) = *self.abs.lock().await else {
             return false;
         };
-        let b = *self.buttons.lock().await | button::LEFT;
+        let b = held | button::LEFT;
         let step = |n: i32| (f64::from(n) * SCROLL_STEP).clamp(-0.3, 0.3);
         let (tx, ty) = ((x + step(h)).clamp(0.0, 1.0), (y + step(v)).clamp(0.0, 1.0));
         self.abs_report(b, x, y).await;
@@ -129,6 +168,12 @@ impl Control {
             sleep(FRAME * 2).await;
             let t = f64::from(i) / f64::from(DRAG_STEPS);
             self.abs_report(b, x + (tx - x) * t, y + (ty - y) * t).await;
+        }
+        if held & button::LEFT != 0 {
+            let mut s = self.shift.lock().await;
+            (s.0, s.1) = (s.0 + tx - x, s.1 + ty - y);
+            *self.abs.lock().await = Some((tx, ty));
+            return true;
         }
         sleep(FRAME * 2).await;
         self.abs_report(b & !button::LEFT, tx, ty).await;
