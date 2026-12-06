@@ -117,7 +117,8 @@ impl PinSetup {
     pub fn verify(&mut self, a: &[u8], m1: &[u8]) -> Result<[u8; 20]> {
         let n = n();
         let a = BigUint::from_bytes_be(a);
-        if (&a % &n) == BigUint::ZERO {
+        // Also bounds A to N's size before pad().
+        if a == BigUint::ZERO || a >= n {
             bail!("invalid SRP public value");
         }
         let u = num(&[&pad(&a), &pad(&self.pub_b)]);
@@ -179,6 +180,12 @@ mod tests {
 
         let mut wrong = PinSetup::start(user, "0000", [9; 16], [5; 32]);
         assert!(wrong.verify(&pub_a.to_bytes_be(), &m1).is_err());
+        assert!(wrong.verify(&n.to_bytes_be(), &m1).is_err());
+        assert!(
+            wrong
+                .verify(&[&[1u8][..], &[0; 256]].concat(), &m1)
+                .is_err()
+        );
 
         let m2 = server.verify(&pub_a.to_bytes_be(), &m1).unwrap();
         assert_eq!(m2, sha1(&[&pub_a.to_bytes_be(), &m1, &key]));

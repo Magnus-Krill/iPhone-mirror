@@ -414,9 +414,12 @@ impl Gatt {
             let (name, tablet) = match adapter.device(addr) {
                 Ok(d) => {
                     let name = d.alias().await.unwrap_or_default();
-                    // iPads report major device class 1 (computer), iPhones 2 (phone).
-                    let class = d.class().await.ok().flatten().unwrap_or(0);
-                    let tablet = (class >> 8) & 0x1F == 1 || name.contains("iPad");
+                    // iPads report major device class 1 (computer), iPhones 2 (phone); the name
+                    // decides only when the class is unknown.
+                    let tablet = match d.class().await.ok().flatten() {
+                        Some(class) if class != 0 => (class >> 8) & 0x1F == 1,
+                        _ => name.contains("iPad"),
+                    };
                     (name, tablet)
                 }
                 Err(_) => (String::new(), false),

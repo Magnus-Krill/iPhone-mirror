@@ -162,23 +162,23 @@ impl Control {
         let b = held | button::LEFT;
         let step = |n: i32| (f64::from(n) * SCROLL_STEP).clamp(-0.3, 0.3);
         let (tx, ty) = ((x + step(h)).clamp(0.0, 1.0), (y + step(v)).clamp(0.0, 1.0));
-        self.abs_report(b, x, y).await;
+        let mut ok = self.abs_report(b, x, y).await;
         // Two connection intervals apart, so BLE never delivers two moves at once (a fake flick).
         for i in 1..=DRAG_STEPS {
             sleep(FRAME * 2).await;
             let t = f64::from(i) / f64::from(DRAG_STEPS);
-            self.abs_report(b, x + (tx - x) * t, y + (ty - y) * t).await;
+            ok &= self.abs_report(b, x + (tx - x) * t, y + (ty - y) * t).await;
         }
         if held & button::LEFT != 0 {
             let mut s = self.shift.lock().await;
             (s.0, s.1) = (s.0 + tx - x, s.1 + ty - y);
             *self.abs.lock().await = Some((tx, ty));
-            return true;
+            return ok;
         }
         sleep(FRAME * 2).await;
-        self.abs_report(b & !button::LEFT, tx, ty).await;
+        ok &= self.abs_report(b & !button::LEFT, tx, ty).await;
         sleep(FRAME).await;
-        self.abs_report(b & !button::LEFT, x, y).await
+        self.abs_report(b & !button::LEFT, x, y).await && ok
     }
 
     pub async fn combo(&self, c: &Combo) -> bool {

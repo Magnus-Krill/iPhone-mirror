@@ -256,9 +256,12 @@ impl Conn {
         let peer = self.peer.map_or("?".into(), |p| p.ip().to_string());
         tracing::warn!("AirPlay PIN for {peer}: {pin}");
         // Best effort: the window is not open before mirroring starts.
-        let _ = std::process::Command::new("notify-send")
+        if let Ok(mut child) = std::process::Command::new("notify-send")
             .args(["-a", "iPhone Mirror", "AirPlay PIN", &pin])
-            .spawn();
+            .spawn()
+        {
+            std::thread::spawn(move || child.wait());
+        }
         *self.shared.pin.lock().unwrap() = Some(pin);
     }
 
