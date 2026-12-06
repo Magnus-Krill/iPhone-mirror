@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Install iphone-mirror on Linux: system packages, Rust, the binary, optionally autostart.
-# Run from a clone, or: curl -fsSL https://raw.githubusercontent.com/Magnus-Krill/iphone-mirror-windows/main/tools/install.sh | bash
+# Run from a clone, or: curl -fsSL https://raw.githubusercontent.com/Magnus-Krill/iPhone-mirror/main/tools/install.sh | bash
 set -euo pipefail
 
-REPO=https://github.com/Magnus-Krill/iphone-mirror-windows.git
+REPO=https://github.com/Magnus-Krill/iPhone-mirror.git
 RUST_MIN=1.92
 
 . /etc/os-release
@@ -43,7 +43,7 @@ fi
 # Use the clone this script lives in, or make one.
 dir=$(cd "$(dirname "${BASH_SOURCE[0]:-.}")/.." 2>/dev/null && pwd)
 if [ ! -f "$dir/linux/Cargo.toml" ]; then
-  dir=$PWD/iphone-mirror-windows
+  dir=$PWD/iphone-mirror
   [ -d "$dir" ] || git clone "$REPO" "$dir"
 fi
 cargo install --path "$dir/linux" --locked

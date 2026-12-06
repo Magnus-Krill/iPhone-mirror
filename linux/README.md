@@ -24,14 +24,14 @@ and asks whether it should start automatically.
 **Linux** (Arch, CachyOS, Debian, Ubuntu, Fedora), in a terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Magnus-Krill/iphone-mirror-windows/main/tools/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Magnus-Krill/iPhone-mirror/main/tools/install.sh | bash
 ```
 
 **Windows** (untested), in PowerShell. Allow the admin prompts, then open a new PowerShell
 window:
 
 ```powershell
-irm https://raw.githubusercontent.com/Magnus-Krill/iphone-mirror-windows/main/tools/install.ps1 | iex
+irm https://raw.githubusercontent.com/Magnus-Krill/iPhone-mirror/main/tools/install.ps1 | iex
 ```
 
 ## Quick setup

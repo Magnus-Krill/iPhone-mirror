@@ -1,8 +1,8 @@
 # Install iphone-mirror on Windows: Git, Rust, the C++ build tools, GStreamer, the binary.
 # Run from a clone:  powershell -ExecutionPolicy Bypass -File tools\install.ps1
-# Or without one:    irm https://raw.githubusercontent.com/Magnus-Krill/iphone-mirror-windows/main/tools/install.ps1 | iex
+# Or without one:    irm https://raw.githubusercontent.com/Magnus-Krill/iPhone-mirror/main/tools/install.ps1 | iex
 $ErrorActionPreference = 'Stop'
-$repo = 'https://github.com/Magnus-Krill/iphone-mirror-windows.git'
+$repo = 'https://github.com/Magnus-Krill/iPhone-mirror.git'
 
 function Install-Tool($id, [string[]]$extra) {
     Write-Host "== $id"
@@ -47,7 +47,7 @@ if ($LASTEXITCODE) { throw 'rustup failed' }
 # Use the clone this script lives in, or make one.
 $dir = if ($PSScriptRoot) { Split-Path $PSScriptRoot } else { '' }
 if (-not $dir -or -not (Test-Path (Join-Path $dir 'linux\Cargo.toml'))) {
-    $dir = Join-Path (Get-Location) 'iphone-mirror-windows'
+    $dir = Join-Path (Get-Location) 'iphone-mirror'
     if (-not (Test-Path $dir)) {
         git clone $repo $dir
         if ($LASTEXITCODE) { throw 'git clone failed' }
