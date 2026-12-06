@@ -104,7 +104,13 @@ impl Renderer {
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
+            // Mailbox shows a new frame at the next compositor repaint instead of queueing behind
+            // the previous one, which saves up to one refresh.
+            present_mode: if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+                wgpu::PresentMode::Mailbox
+            } else {
+                wgpu::PresentMode::AutoVsync
+            },
             desired_maximum_frame_latency: 1,
             alpha_mode,
             view_formats: vec![],
