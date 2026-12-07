@@ -49,7 +49,11 @@ struct Registration {
     _reports: Vec<GattLocalCharacteristic>,
 }
 
-pub async fn start(shared: Arc<Shared>) -> Result<(String, Arc<dyn std::any::Any + Send + Sync>)> {
+/// Bluetooth audio (`_bluetooth_audio`) is not supported on Windows yet.
+pub async fn start(
+    shared: Arc<Shared>,
+    _bluetooth_audio: bool,
+) -> Result<(String, Arc<dyn std::any::Any + Send + Sync>)> {
     let created = GattServiceProvider::CreateAsync(guid(super::HID_SERVICE))?.join()?;
     if created.Error()? != BluetoothError::Success {
         bail!(

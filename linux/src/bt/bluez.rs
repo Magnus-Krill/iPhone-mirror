@@ -25,6 +25,8 @@ pub type Writer = bluer::gatt::CharacteristicWriter;
 const APPEARANCE_HID: u16 = 0x03C0;
 const BATTERY_SERVICE: u16 = 0x180F;
 const BATTERY_LEVEL: u16 = 0x2A19;
+/// A2DP source on the device; connecting it makes this PC the device's speaker.
+const AUDIO_SOURCE: u16 = 0x110A;
 
 fn uuid(v: u16) -> Uuid {
     Uuid::from_u128(super::uuid16(v))
@@ -57,7 +59,10 @@ fn ignore_writes(encrypt: bool) -> CharacteristicWrite {
 
 /// Bonds are matched by BlueZ, not by stored addresses, because iOS uses rotating private
 /// addresses. Returns the adapter alias and the registrations to keep alive.
-pub async fn start(shared: Arc<Shared>) -> Result<(String, Arc<dyn std::any::Any + Send + Sync>)> {
+pub async fn start(
+    shared: Arc<Shared>,
+    bluetooth_audio: bool,
+) -> Result<(String, Arc<dyn std::any::Any + Send + Sync>)> {
     let pairing = shared.pairing;
     let session = bluer::Session::new()
         .await
@@ -120,6 +125,7 @@ pub async fn start(shared: Arc<Shared>) -> Result<(String, Arc<dyn std::any::Any
         shared,
         reregister,
         generation: Arc::default(),
+        bluetooth_audio,
     };
     let app = gatt.serve().await?;
     tokio::spawn(gatt.reregister_on_drop(app, rereg_rx));
@@ -136,6 +142,26 @@ pub async fn start(shared: Arc<Shared>) -> Result<(String, Arc<dyn std::any::Any
         adapter.address().await?
     );
     Ok((name, Arc::new(agent)))
+}
+
+/// iOS connects only over LE for HID; audio needs the classic A2DP link, which the PC has
+/// to open itself.
+async fn connect_audio(adapter: bluer::Adapter, dev: bluer::Address) {
+    let Ok(d) = adapter.device(dev) else { return };
+    let source = uuid(AUDIO_SOURCE);
+    if !d
+        .uuids()
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|u| u.contains(&source))
+    {
+        return;
+    }
+    match d.connect_profile(&source).await {
+        Ok(()) => tracing::info!("{dev}: Bluetooth audio connected"),
+        Err(e) => tracing::debug!("{dev}: Bluetooth audio: {e}"),
+    }
 }
 
 async fn is_bonded(adapter: &bluer::Adapter, dev: bluer::Address) -> bool {
@@ -191,6 +217,7 @@ struct Gatt {
     reregister: mpsc::UnboundedSender<()>,
     /// Bumped on every GATT re-registration, so sockets closed by it trigger no new one.
     generation: Arc<AtomicU64>,
+    bluetooth_audio: bool,
 }
 
 impl Gatt {
@@ -304,6 +331,9 @@ impl Gatt {
             };
             self.shared
                 .subscribed(addr, id, writer.clone(), name, class);
+            if id == hid::KEYBOARD && self.bluetooth_audio && !self.shared.pairing {
+                tokio::spawn(connect_audio(self.adapter.clone(), dev));
+            }
             let this = self.clone();
             tokio::spawn(async move {
                 let _ = writer.closed().await;

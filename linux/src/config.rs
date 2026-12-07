@@ -19,6 +19,9 @@ pub struct Config {
     /// Advertise H.265 support (AirPlay features bit 42).
     pub hevc: bool,
     pub audio: bool,
+    /// Also connect a device's Bluetooth audio when it connects, so it plays through this PC
+    /// without mirroring (Linux only).
+    pub bluetooth_audio: bool,
     pub always_on_top: bool,
     /// PC key that releases a captured mouse (winit KeyCode name).
     pub release_key: String,
@@ -52,6 +55,7 @@ impl Default for Config {
             fps: 60,
             hevc: true,
             audio: true,
+            bluetooth_audio: false,
             always_on_top: true,
             release_key: "ControlRight".into(),
             pointer_gain: 1.0,

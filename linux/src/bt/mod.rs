@@ -143,15 +143,19 @@ pub struct Hid {
 
 impl Hid {
     /// Serve the HID peripheral. Bonded devices get input; in `pairing` mode any device may
-    /// bond and is reported through [`Event::Paired`].
-    pub async fn start(pairing: bool) -> Result<(Hid, mpsc::UnboundedReceiver<Event>)> {
+    /// bond and is reported through [`Event::Paired`]. With `bluetooth_audio`, a device
+    /// that becomes ready is also asked for its audio stream (Linux only).
+    pub async fn start(
+        pairing: bool,
+        bluetooth_audio: bool,
+    ) -> Result<(Hid, mpsc::UnboundedReceiver<Event>)> {
         let (events, rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             events,
             pairing,
         });
-        let (name, backend) = backend::start(shared.clone()).await?;
+        let (name, backend) = backend::start(shared.clone(), bluetooth_audio).await?;
         Ok((
             Hid {
                 name,

@@ -332,6 +332,12 @@ Bluetooth by itself; wake or unlock it if it does not. Input returns about 3 sec
 it reconnects: BlueZ forgets a bonded device's subscriptions silently, so the program serves
 its Bluetooth services again whenever a device drops, which makes the device subscribe anew.
 
+### Sound without mirroring
+
+During Screen Mirroring the sound comes over AirPlay. To hear the device on the PC without
+mirroring, set `bluetooth_audio = true`: when the device connects, `iphone-mirror` also
+opens its Bluetooth audio link, and iOS switches its output to the PC. Linux only.
+
 ## Configuration
 
 `~/.config/iphone-mirror/config.toml` (or `$XDG_CONFIG_HOME/iphone-mirror/config.toml`) is
@@ -344,6 +350,7 @@ height = 1080
 fps = 60
 hevc = true                # allow H.265; set false if a device shows a black screen
 audio = true
+bluetooth_audio = false    # true: play the device's sound on this PC without mirroring (Linux)
 always_on_top = true
 release_key = "ControlRight"   # winit KeyCode name, e.g. "Pause", "F12"
 pointer_gain = 1.0         # capture mode speed; 1.0 = one window pixel per mouse count

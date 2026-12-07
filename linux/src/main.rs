@@ -48,7 +48,7 @@ fn main() -> Result<()> {
 }
 
 async fn pair() -> Result<()> {
-    let (hid, mut events) = bt::Hid::start(true).await?;
+    let (hid, mut events) = bt::Hid::start(true, false).await?;
     println!(
         "Advertising as \"{}\". On the device open Settings > Bluetooth and tap it.",
         hid.name
@@ -69,7 +69,7 @@ async fn pair() -> Result<()> {
 
 async fn hid_console() -> Result<()> {
     let cfg = Config::load()?;
-    let (hid, mut events) = bt::Hid::start(false).await?;
+    let (hid, mut events) = bt::Hid::start(false, false).await?;
     let ctl = Control::new(hid.clone());
     println!(
         "commands: devices | target <n> | abs <x> <y> | click [left|right|middle] | absclick <x> <y> \
@@ -254,7 +254,7 @@ fn run(rt: tokio::runtime::Runtime) -> Result<()> {
             tracing::error!("AirPlay receiver stopped: {e:#}");
         }
     });
-    let (hid, input) = match rt.block_on(bt::Hid::start(false)) {
+    let (hid, input) = match rt.block_on(bt::Hid::start(false, cfg.bluetooth_audio)) {
         Ok((hid, mut events)) => {
             let proxy = event_loop.create_proxy();
             rt.spawn(async move {
