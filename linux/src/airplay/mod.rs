@@ -134,6 +134,8 @@ struct Conn {
     pin_setup: Option<PinSetup>,
     fairplay: FairPlay,
     key: Option<([u8; 16], [u8; 16])>,
+    /// Device name and model from the key SETUP, announced once a mirror stream starts.
+    client: Option<(String, String)>,
     tasks: Vec<AbortHandle>,
     mirroring: bool,
 }
@@ -149,6 +151,7 @@ impl Conn {
             pin_setup: None,
             fairplay: FairPlay::default(),
             key: None,
+            client: None,
             tasks: Vec::new(),
             mirroring: false,
         }
@@ -444,10 +447,8 @@ impl Conn {
                 key = pairing::sha512_16(&[&key, &secret]);
             }
             self.key = Some((key, eiv.try_into().context("eiv must be 16 bytes")?));
-            let _ = self.shared.tx.send(Media::Session {
-                name: text("name"),
-                model: text("model"),
-            });
+            // Audio-only AirPlay sets up a session too; the window opens with the mirror stream.
+            self.client = Some((text("name"), text("model")));
             let timing = UdpSocket::bind(("0.0.0.0", 0)).await?;
             out.insert("timingPort".into(), int(timing.local_addr()?.port().into()));
             out.insert("eventPort".into(), int(0));
@@ -473,6 +474,7 @@ impl Conn {
                     .and_then(Value::as_unsigned_integer)
                     .unwrap_or(0);
                 let mut r = Dictionary::new();
+                tracing::debug!("stream SETUP {s:?}");
                 r.insert("type".into(), int(ty));
                 match ty {
                     110 => {
@@ -489,6 +491,9 @@ impl Conn {
                             tokio::spawn(stream::mirror(listener, key, id, self.shared.tx.clone()))
                                 .abort_handle();
                         self.claim_mirror(task);
+                        if let Some((name, model)) = self.client.clone() {
+                            let _ = self.shared.tx.send(Media::Session { name, model });
+                        }
                     }
                     96 if self.shared.settings.audio => {
                         let ct = s
