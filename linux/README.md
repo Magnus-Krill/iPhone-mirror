@@ -201,9 +201,16 @@ sudo firewall-cmd --permanent --zone=home --add-source=192.168.178.0/24 && sudo 
    shows the PC's Bluetooth name, which `pair` prints (for example `cachyos-x8664`). To
    rename it, run `bluetoothctl system-alias "New Name"` before pairing. If the PC is
    already paired for audio, tap **(i) > Forget This Device** on it first, then pair again.
-3. If the device shows a code, compare it with the code in the terminal and tap **Pair**.
+3. The PC shows a notification with a code. If the device shows the same code, tap
+   **Pair** on both. Pairing needs a desktop session for that notification.
 4. The terminal prints `paired <name> (<address>)`. Repeat for the second device, then
    press Ctrl+C.
+
+To pair without stopping the program, set `always_pairable = true` in the config. The PC then
+stays visible over Bluetooth, and every new pairing still needs your OK in the notification.
+
+Pairing mode also makes the PC visible to classic Bluetooth, so the device pairs over both
+transports. Only that gives BlueZ the device's audio services for `bluetooth_audio`.
 
 BlueZ keeps the pairing; every paired device gets input. Keep the device's Bluetooth name the
 same as its device name (Settings > General > About > Name): input follows the mirroring
@@ -351,6 +358,7 @@ fps = 60
 hevc = true                # allow H.265; set false if a device shows a black screen
 audio = true
 bluetooth_audio = false    # true: play the device's sound on this PC without mirroring (Linux)
+always_pairable = false    # true: pair new devices while it runs (you still confirm each)
 always_on_top = true
 release_key = "ControlRight"   # winit KeyCode name, e.g. "Pause", "F12"
 pointer_gain = 1.0         # capture mode speed; 1.0 = one window pixel per mouse count

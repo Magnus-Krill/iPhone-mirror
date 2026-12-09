@@ -75,16 +75,32 @@ pub async fn start(
     let name = adapter.alias().await?;
     if pairing {
         adapter.set_pairable(true).await?;
+        make_discoverable(&adapter).await;
     }
 
     let agent = {
         // Outside pairing mode only devices that already bonded may authenticate again.
-        let accept = {
+        let allowed = {
             let adapter = adapter.clone();
             move |dev: bluer::Address| {
                 let adapter = adapter.clone();
+                async move { pairing || is_bonded(&adapter, dev).await }
+            }
+        };
+        // Every pairing needs the user's OK on the PC, like on the device.
+        let ask = {
+            let (adapter, allowed) = (adapter.clone(), allowed.clone());
+            move |dev: bluer::Address, passkey: Option<u32>| {
+                let (adapter, allowed) = (adapter.clone(), allowed.clone());
                 async move {
-                    if pairing || is_bonded(&adapter, dev).await {
+                    if !allowed(dev).await {
+                        return Err(ReqError::Rejected);
+                    }
+                    let name = match adapter.device(dev) {
+                        Ok(d) => d.alias().await.unwrap_or_else(|_| dev.to_string()),
+                        Err(_) => dev.to_string(),
+                    };
+                    if confirm_pairing(name, passkey).await {
                         Ok(())
                     } else {
                         Err(ReqError::Rejected)
@@ -92,25 +108,23 @@ pub async fn start(
                 }
             }
         };
-        let (a1, a2, a3) = (accept.clone(), accept.clone(), accept);
+        let ask2 = ask.clone();
         Agent {
             request_default: true,
             request_confirmation: Some(Box::new(move |req| {
-                let r = a1(req.device);
+                Box::pin(ask(req.device, Some(req.passkey)))
+            })),
+            request_authorization: Some(Box::new(move |req| Box::pin(ask2(req.device, None)))),
+            authorize_service: Some(Box::new(move |req| {
+                let allowed = allowed(req.device);
                 Box::pin(async move {
-                    let r = r.await;
-                    if r.is_ok() {
-                        tracing::info!(
-                            "pairing {}: confirm code {:06} on the device",
-                            req.device,
-                            req.passkey
-                        );
+                    if allowed.await {
+                        Ok(())
+                    } else {
+                        Err(ReqError::Rejected)
                     }
-                    r
                 })
             })),
-            request_authorization: Some(Box::new(move |req| Box::pin(a2(req.device)))),
-            authorize_service: Some(Box::new(move |req| Box::pin(a3(req.device)))),
             ..Default::default()
         }
     };
@@ -134,7 +148,12 @@ pub async fn start(
         .advertise(advertisement(&name))
         .await
         .context("starting LE advertising")?;
-    tokio::spawn(readvertise_on_power(adapter.clone(), name.clone(), adv));
+    tokio::spawn(readvertise_on_power(
+        adapter.clone(),
+        name.clone(),
+        adv,
+        pairing,
+    ));
 
     tracing::info!(
         "HID peripheral \"{name}\" up on {} ({})",
@@ -158,10 +177,46 @@ async fn connect_audio(adapter: bluer::Adapter, dev: bluer::Address) {
     {
         return;
     }
-    match d.connect_profile(&source).await {
-        Ok(()) => tracing::info!("{dev}: Bluetooth audio connected"),
-        Err(e) => tracing::debug!("{dev}: Bluetooth audio: {e}"),
+    // The device often opens its classic link at the same moment, which makes BlueZ answer
+    // busy; the profile connects once that settles.
+    for _ in 0..5 {
+        match d.connect_profile(&source).await {
+            Ok(()) => {
+                tracing::info!("{dev}: Bluetooth audio connected");
+                return;
+            }
+            Err(e) if e.kind == bluer::ErrorKind::InProgress => {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(e) => {
+                tracing::debug!("{dev}: Bluetooth audio: {e}");
+                return;
+            }
+        }
     }
+}
+
+/// Ask on the desktop whether `name` may pair. Without a notification server (no desktop
+/// session) the answer is no.
+async fn confirm_pairing(name: String, passkey: Option<u32>) -> bool {
+    let body = match passkey {
+        Some(p) => format!("{name} wants to pair. Accept only if it shows the code {p:06}."),
+        None => format!("{name} wants to pair."),
+    };
+    tracing::info!("pairing request: {body}");
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("notify-send")
+            .args(["-a", "iPhone Mirror", "-u", "critical", "-t", "30000"])
+            .args(["-A", "pair=Pair", "-A", "reject=Reject"])
+            .args(["Bluetooth pairing", &body])
+            .output()
+    })
+    .await;
+    let accepted = matches!(&out, Ok(Ok(o)) if o.stdout.trim_ascii() == b"pair");
+    if !accepted {
+        tracing::warn!("pairing with {name} rejected");
+    }
+    accepted
 }
 
 async fn is_bonded(adapter: &bluer::Adapter, dev: bluer::Address) -> bool {
@@ -184,16 +239,34 @@ fn advertisement(name: &str) -> Advertisement {
 
 /// After suspend/resume the adapter powers off and on; advertise again so bonded
 /// devices find the PC and reconnect by themselves.
+/// Also visible to classic Bluetooth, so a device pairs over both transports at once. Only
+/// a classic pairing makes BlueZ read the device's audio services; an LE pairing alone
+/// leaves Bluetooth audio unavailable.
+async fn make_discoverable(adapter: &bluer::Adapter) {
+    if let Err(e) = async {
+        adapter.set_discoverable_timeout(0).await?;
+        adapter.set_discoverable(true).await
+    }
+    .await
+    {
+        tracing::warn!("making the adapter discoverable failed: {e}");
+    }
+}
+
 async fn readvertise_on_power(
     adapter: bluer::Adapter,
     name: String,
     mut handle: AdvertisementHandle,
+    pairing: bool,
 ) {
     let Ok(mut events) = adapter.events().await else {
         return;
     };
     while let Some(ev) = events.next().await {
         if let bluer::AdapterEvent::PropertyChanged(bluer::AdapterProperty::Powered(true)) = ev {
+            if pairing {
+                make_discoverable(&adapter).await;
+            }
             drop(handle);
             match adapter.advertise(advertisement(&name)).await {
                 Ok(h) => {
@@ -322,6 +395,14 @@ impl Gatt {
                 tracing::warn!("ignoring HID subscription from unpaired device {addr}");
                 continue;
             }
+            // Pairing through this agent leaves the device untrusted, so its audio and other
+            // classic profiles would each need authorization.
+            if let Ok(d) = self.adapter.device(dev)
+                && is_bonded(&self.adapter, dev).await
+                && !d.is_trusted().await.unwrap_or(true)
+            {
+                let _ = d.set_trusted(true).await;
+            }
             let (name, class) = match self.adapter.device(dev) {
                 Ok(d) => (
                     d.alias().await.unwrap_or_default(),
@@ -331,7 +412,7 @@ impl Gatt {
             };
             self.shared
                 .subscribed(addr, id, writer.clone(), name, class);
-            if id == hid::KEYBOARD && self.bluetooth_audio && !self.shared.pairing {
+            if id == hid::KEYBOARD && self.bluetooth_audio {
                 tokio::spawn(connect_audio(self.adapter.clone(), dev));
             }
             let this = self.clone();

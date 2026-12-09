@@ -254,7 +254,7 @@ fn run(rt: tokio::runtime::Runtime) -> Result<()> {
             tracing::error!("AirPlay receiver stopped: {e:#}");
         }
     });
-    let (hid, input) = match rt.block_on(bt::Hid::start(false, cfg.bluetooth_audio)) {
+    let (hid, input) = match rt.block_on(bt::Hid::start(cfg.always_pairable, cfg.bluetooth_audio)) {
         Ok((hid, mut events)) => {
             let proxy = event_loop.create_proxy();
             rt.spawn(async move {

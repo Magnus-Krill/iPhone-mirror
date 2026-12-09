@@ -22,6 +22,9 @@ pub struct Config {
     /// Also connect a device's Bluetooth audio when it connects, so it plays through this PC
     /// without mirroring (Linux only).
     pub bluetooth_audio: bool,
+    /// Let new devices pair while the program runs, without `iphone-mirror pair`. Each pairing
+    /// still needs the user's OK in a desktop notification.
+    pub always_pairable: bool,
     pub always_on_top: bool,
     /// PC key that releases a captured mouse (winit KeyCode name).
     pub release_key: String,
@@ -56,6 +59,7 @@ impl Default for Config {
             hevc: true,
             audio: true,
             bluetooth_audio: false,
+            always_pairable: false,
             always_on_top: true,
             release_key: "ControlRight".into(),
             pointer_gain: 1.0,
