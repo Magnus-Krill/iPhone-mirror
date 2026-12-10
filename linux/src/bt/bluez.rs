@@ -154,6 +154,9 @@ pub async fn start(
         adv,
         pairing,
     ));
+    if bluetooth_audio {
+        tokio::spawn(audio_follows_connections(adapter.clone()));
+    }
 
     tracing::info!(
         "HID peripheral \"{name}\" up on {} ({})",
@@ -161,6 +164,44 @@ pub async fn start(
         adapter.address().await?
     );
     Ok((name, Arc::new(agent)))
+}
+
+/// A bonded device can come back over LE without subscribing to the HID reports, so audio
+/// also follows each device's connection itself.
+async fn audio_follows_connections(adapter: bluer::Adapter) {
+    let Ok(mut events) = adapter.events().await else {
+        return;
+    };
+    let mut watched = std::collections::HashSet::new();
+    let watch = |watched: &mut std::collections::HashSet<_>, addr| {
+        if watched.insert(addr) {
+            tokio::spawn(audio_follows_connection(adapter.clone(), addr));
+        }
+    };
+    for addr in adapter.device_addresses().await.unwrap_or_default() {
+        watch(&mut watched, addr);
+    }
+    while let Some(ev) = events.next().await {
+        match ev {
+            bluer::AdapterEvent::DeviceAdded(addr) => watch(&mut watched, addr),
+            bluer::AdapterEvent::DeviceRemoved(addr) => {
+                watched.remove(&addr);
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn audio_follows_connection(adapter: bluer::Adapter, addr: bluer::Address) {
+    let Ok(d) = adapter.device(addr) else { return };
+    let Ok(mut events) = d.events().await else {
+        return;
+    };
+    while let Some(bluer::DeviceEvent::PropertyChanged(p)) = events.next().await {
+        if matches!(p, bluer::DeviceProperty::Connected(true)) && is_bonded(&adapter, addr).await {
+            connect_audio(adapter.clone(), addr).await;
+        }
+    }
 }
 
 /// iOS connects only over LE for HID; audio needs the classic A2DP link, which the PC has
@@ -177,23 +218,23 @@ async fn connect_audio(adapter: bluer::Adapter, dev: bluer::Address) {
     {
         return;
     }
-    // The device often opens its classic link at the same moment, which makes BlueZ answer
-    // busy; the profile connects once that settles.
-    for _ in 0..5 {
+    // Right after an LE connect the device often refuses the classic link or opens it itself,
+    // so BlueZ answers busy or unknown for a while; keep trying as long as it stays connected.
+    for _ in 0..24 {
         match d.connect_profile(&source).await {
             Ok(()) => {
                 tracing::info!("{dev}: Bluetooth audio connected");
                 return;
             }
-            Err(e) if e.kind == bluer::ErrorKind::InProgress => {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-            Err(e) => {
-                tracing::debug!("{dev}: Bluetooth audio: {e}");
-                return;
-            }
+            Err(e) if e.kind == bluer::ErrorKind::AlreadyConnected => return,
+            Err(e) => tracing::debug!("{dev}: Bluetooth audio: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if !d.is_connected().await.unwrap_or(false) {
+            return;
         }
     }
+    tracing::warn!("{dev}: Bluetooth audio did not connect");
 }
 
 /// Ask on the desktop whether `name` may pair. Without a notification server (no desktop
