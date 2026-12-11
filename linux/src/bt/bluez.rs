@@ -204,9 +204,22 @@ async fn audio_follows_connection(adapter: bluer::Adapter, addr: bluer::Address)
     }
 }
 
+/// Devices with an audio connect in flight. A connect and its subscription both trigger one,
+/// and parallel attempts can wedge the device's Bluetooth until it is switched off.
+static CONNECTING_AUDIO: std::sync::Mutex<std::collections::BTreeSet<bluer::Address>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+async fn connect_audio(adapter: bluer::Adapter, dev: bluer::Address) {
+    if !CONNECTING_AUDIO.lock().unwrap().insert(dev) {
+        return;
+    }
+    try_connect_audio(adapter, dev).await;
+    CONNECTING_AUDIO.lock().unwrap().remove(&dev);
+}
+
 /// iOS connects only over LE for HID; audio needs the classic A2DP link, which the PC has
 /// to open itself.
-async fn connect_audio(adapter: bluer::Adapter, dev: bluer::Address) {
+async fn try_connect_audio(adapter: bluer::Adapter, dev: bluer::Address) {
     let Ok(d) = adapter.device(dev) else { return };
     let source = uuid(AUDIO_SOURCE);
     if !d
