@@ -345,6 +345,14 @@ During Screen Mirroring the sound comes over AirPlay. To hear the device on the 
 mirroring, set `bluetooth_audio = true`: when the device connects, `iphone-mirror` also
 opens its Bluetooth audio link, and iOS switches its output to the PC. Linux only.
 
+### Calls through the PC
+
+Set `bluetooth_calls = true` to make the PC the device's headset. Calls then play on the PC,
+and the PC's default microphone goes to the device. This works for phone calls and apps such as
+FaceTime or WhatsApp. Other apps only use it if they allow Bluetooth microphones. iOS sends calls
+to the PC whenever it is connected. To keep a call on the iPhone, pick iPhone with the audio
+button during the call. Linux only.
+
 ## Configuration
 
 `~/.config/iphone-mirror/config.toml` (or `$XDG_CONFIG_HOME/iphone-mirror/config.toml`) is
@@ -358,6 +366,7 @@ fps = 60
 hevc = true                # allow H.265; set false if a device shows a black screen
 audio = true
 bluetooth_audio = false    # true: play the device's sound on this PC without mirroring (Linux)
+bluetooth_calls = false    # true: take the device's calls on this PC with its microphone (Linux)
 always_pairable = false    # true: pair new devices while it runs (you still confirm each)
 always_on_top = true
 release_key = "ControlRight"   # winit KeyCode name, e.g. "Pause", "F12"

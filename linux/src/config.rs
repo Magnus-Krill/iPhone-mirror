@@ -22,6 +22,9 @@ pub struct Config {
     /// Also connect a device's Bluetooth audio when it connects, so it plays through this PC
     /// without mirroring (Linux only).
     pub bluetooth_audio: bool,
+    /// Also connect the device's calls, so this PC is its headset: call audio plays here and
+    /// this PC's microphone goes to the device (Linux only).
+    pub bluetooth_calls: bool,
     /// Let new devices pair while the program runs, without `iphone-mirror pair`. Each pairing
     /// still needs the user's OK in a desktop notification.
     pub always_pairable: bool,
@@ -59,6 +62,7 @@ impl Default for Config {
             hevc: true,
             audio: true,
             bluetooth_audio: false,
+            bluetooth_calls: false,
             always_pairable: false,
             always_on_top: true,
             release_key: "ControlRight".into(),

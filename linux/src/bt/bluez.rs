@@ -25,8 +25,12 @@ pub type Writer = bluer::gatt::CharacteristicWriter;
 const APPEARANCE_HID: u16 = 0x03C0;
 const BATTERY_SERVICE: u16 = 0x180F;
 const BATTERY_LEVEL: u16 = 0x2A19;
-/// A2DP source on the device; connecting it makes this PC the device's speaker.
-const AUDIO_SOURCE: u16 = 0x110A;
+/// Profiles on the device that make this PC its speaker (A2DP source) and its call headset
+/// (hands-free gateway), with the name used in logs.
+const MUSIC: (u16, &str) = (0x110A, "audio");
+const CALLS: (u16, &str) = (0x111F, "calls");
+/// Classic profiles to connect when a bonded device is ready; empty when off.
+type Audio = Arc<[(u16, &'static str)]>;
 
 fn uuid(v: u16) -> Uuid {
     Uuid::from_u128(super::uuid16(v))
@@ -62,6 +66,7 @@ fn ignore_writes(encrypt: bool) -> CharacteristicWrite {
 pub async fn start(
     shared: Arc<Shared>,
     bluetooth_audio: bool,
+    bluetooth_calls: bool,
 ) -> Result<(String, Arc<dyn std::any::Any + Send + Sync>)> {
     let pairing = shared.pairing;
     let session = bluer::Session::new()
@@ -133,13 +138,17 @@ pub async fn start(
         .await
         .context("registering pairing agent")?;
 
+    let audio: Audio = [(bluetooth_audio, MUSIC), (bluetooth_calls, CALLS)]
+        .into_iter()
+        .filter_map(|(on, p)| on.then_some(p))
+        .collect();
     let (reregister, rereg_rx) = mpsc::unbounded_channel();
     let gatt = Gatt {
         adapter: adapter.clone(),
         shared,
         reregister,
         generation: Arc::default(),
-        bluetooth_audio,
+        audio: audio.clone(),
     };
     let app = gatt.serve().await?;
     tokio::spawn(gatt.reregister_on_drop(app, rereg_rx));
@@ -154,8 +163,8 @@ pub async fn start(
         adv,
         pairing,
     ));
-    if bluetooth_audio {
-        tokio::spawn(audio_follows_connections(adapter.clone()));
+    if !audio.is_empty() {
+        tokio::spawn(audio_follows_connections(adapter.clone(), audio));
     }
 
     tracing::info!(
@@ -168,14 +177,18 @@ pub async fn start(
 
 /// A bonded device can come back over LE without subscribing to the HID reports, so audio
 /// also follows each device's connection itself.
-async fn audio_follows_connections(adapter: bluer::Adapter) {
+async fn audio_follows_connections(adapter: bluer::Adapter, audio: Audio) {
     let Ok(mut events) = adapter.events().await else {
         return;
     };
     let mut watched = std::collections::HashSet::new();
     let watch = |watched: &mut std::collections::HashSet<_>, addr| {
         if watched.insert(addr) {
-            tokio::spawn(audio_follows_connection(adapter.clone(), addr));
+            tokio::spawn(audio_follows_connection(
+                adapter.clone(),
+                addr,
+                audio.clone(),
+            ));
         }
     };
     for addr in adapter.device_addresses().await.unwrap_or_default() {
@@ -192,14 +205,14 @@ async fn audio_follows_connections(adapter: bluer::Adapter) {
     }
 }
 
-async fn audio_follows_connection(adapter: bluer::Adapter, addr: bluer::Address) {
+async fn audio_follows_connection(adapter: bluer::Adapter, addr: bluer::Address, audio: Audio) {
     let Ok(d) = adapter.device(addr) else { return };
     let Ok(mut events) = d.events().await else {
         return;
     };
     while let Some(bluer::DeviceEvent::PropertyChanged(p)) = events.next().await {
         if matches!(p, bluer::DeviceProperty::Connected(true)) && is_bonded(&adapter, addr).await {
-            connect_audio(adapter.clone(), addr).await;
+            connect_audio(adapter.clone(), addr, audio.clone()).await;
         }
     }
 }
@@ -209,45 +222,42 @@ async fn audio_follows_connection(adapter: bluer::Adapter, addr: bluer::Address)
 static CONNECTING_AUDIO: std::sync::Mutex<std::collections::BTreeSet<bluer::Address>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-async fn connect_audio(adapter: bluer::Adapter, dev: bluer::Address) {
+async fn connect_audio(adapter: bluer::Adapter, dev: bluer::Address, audio: Audio) {
     if !CONNECTING_AUDIO.lock().unwrap().insert(dev) {
         return;
     }
-    try_connect_audio(adapter, dev).await;
+    if let Ok(d) = adapter.device(dev) {
+        let offered = d.uuids().await.ok().flatten().unwrap_or_default();
+        for &(profile, what) in audio.iter() {
+            if offered.contains(&uuid(profile)) {
+                connect_profile(&d, uuid(profile), what).await;
+            }
+        }
+    }
     CONNECTING_AUDIO.lock().unwrap().remove(&dev);
 }
 
-/// iOS connects only over LE for HID; audio needs the classic A2DP link, which the PC has
-/// to open itself.
-async fn try_connect_audio(adapter: bluer::Adapter, dev: bluer::Address) {
-    let Ok(d) = adapter.device(dev) else { return };
-    let source = uuid(AUDIO_SOURCE);
-    if !d
-        .uuids()
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|u| u.contains(&source))
-    {
-        return;
-    }
+/// iOS connects only over LE for HID; audio needs classic links, which the PC has to open
+/// itself.
+async fn connect_profile(d: &bluer::Device, profile: Uuid, what: &str) {
+    let dev = d.address();
     // Right after an LE connect the device often refuses the classic link or opens it itself,
     // so BlueZ answers busy or unknown for a while; keep trying as long as it stays connected.
     for _ in 0..24 {
-        match d.connect_profile(&source).await {
+        match d.connect_profile(&profile).await {
             Ok(()) => {
-                tracing::info!("{dev}: Bluetooth audio connected");
+                tracing::info!("{dev}: Bluetooth {what} connected");
                 return;
             }
             Err(e) if e.kind == bluer::ErrorKind::AlreadyConnected => return,
-            Err(e) => tracing::debug!("{dev}: Bluetooth audio: {e}"),
+            Err(e) => tracing::debug!("{dev}: Bluetooth {what}: {e}"),
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
         if !d.is_connected().await.unwrap_or(false) {
             return;
         }
     }
-    tracing::warn!("{dev}: Bluetooth audio did not connect");
+    tracing::warn!("{dev}: Bluetooth {what} did not connect");
 }
 
 /// Ask on the desktop whether `name` may pair. Without a notification server (no desktop
@@ -344,7 +354,7 @@ struct Gatt {
     reregister: mpsc::UnboundedSender<()>,
     /// Bumped on every GATT re-registration, so sockets closed by it trigger no new one.
     generation: Arc<AtomicU64>,
-    bluetooth_audio: bool,
+    audio: Audio,
 }
 
 impl Gatt {
@@ -466,8 +476,8 @@ impl Gatt {
             };
             self.shared
                 .subscribed(addr, id, writer.clone(), name, class);
-            if id == hid::KEYBOARD && self.bluetooth_audio {
-                tokio::spawn(connect_audio(self.adapter.clone(), dev));
+            if id == hid::KEYBOARD && !self.audio.is_empty() {
+                tokio::spawn(connect_audio(self.adapter.clone(), dev, self.audio.clone()));
             }
             let this = self.clone();
             tokio::spawn(async move {
