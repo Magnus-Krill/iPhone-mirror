@@ -137,6 +137,7 @@ pub async fn start(
         .register_agent(agent)
         .await
         .context("registering pairing agent")?;
+    tokio::spawn(exit_when_bluez_restarts(adapter.clone()));
 
     let audio: Audio = [(bluetooth_audio, MUSIC), (bluetooth_calls, CALLS)]
         .into_iter()
@@ -314,6 +315,26 @@ async fn make_discoverable(adapter: &bluer::Adapter) {
     .await
     {
         tracing::warn!("making the adapter discoverable failed: {e}");
+    }
+}
+
+/// A restarted bluetoothd forgets the advertisement, GATT app and agent, so the device can no
+/// longer find this PC. bluer gets no signals from the new daemon, so poll for the lost
+/// advertisement and exit with an error so systemd starts the program again.
+async fn exit_when_bluez_restarts(adapter: bluer::Adapter) {
+    let mut lost = 0;
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let powered = adapter.is_powered().await.unwrap_or(false);
+        let ads = adapter.active_advertising_instances().await.unwrap_or(1);
+        // Twice in a row, so a power-on has time to advertise again.
+        lost = if powered && ads == 0 { lost + 1 } else { 0 };
+        if lost == 2 {
+            tracing::error!(
+                "BlueZ lost the advertisement, exiting so the Bluetooth setup starts over"
+            );
+            std::process::exit(1);
+        }
     }
 }
 
